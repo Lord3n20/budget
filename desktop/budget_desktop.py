@@ -484,6 +484,7 @@ def main():
     port = server.server_address[1]
     budget.json_speichern(INSTANZ, {"port": port, "token": DesktopHandler.token, "pid": os.getpid()})
     threading.Thread(target=budget.faellige_schleife, daemon=True).start()
+    threading.Thread(target=budget.lokal_ki.schleife, daemon=True).start()  # ohne eingestellte KI macht sie nichts
     if tresor.aktiv:
         threading.Thread(target=sperr_wache, daemon=True).start()
     if not tresor.aktiv:

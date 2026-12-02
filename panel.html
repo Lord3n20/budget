@@ -413,6 +413,19 @@
   .tk-daumen { display: inline-flex; gap: 4px; }
   .tk-fuss { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 16px; border-top: 1px solid var(--line); padding-top: 9px; }
   @container (max-width: 520px) { .tk-schritt { grid-template-columns: minmax(0, 1fr) auto; } .tk-schritt > div { grid-column: 1 / -1; } .tk-schritt .zahl { text-align: left; } }
+  html.ki-aus .ki-text, html.ki-aus #claudeKarte { display: none; }
+  .ki-schalter { display: flex; flex-direction: row; align-items: flex-start; gap: 10px; padding: 6px 0; color: var(--text); font-size: 0.9rem; }
+  .ki-schalter input, .ki-zeigen input { width: 18px; height: 18px; margin: 2px 0 0; flex: none; }
+  .ki-schalter small { display: block; }
+  .ki-funktion { display: grid; grid-template-columns: minmax(130px, 1fr) minmax(150px, 1.2fr) minmax(130px, 1fr) auto auto; gap: 6px 12px; align-items: end; padding: 10px 0; border-top: 1px solid var(--line); }
+  .ki-funktion b { align-self: center; }
+  .ki-funktion label.ki-zeigen { display: flex; flex-direction: row; align-items: center; gap: 6px; padding-bottom: 6px; }
+  .ki-grund { grid-column: 1 / -1; font-size: 0.82rem; }
+  #kiKarte details { border-top: 1px solid var(--line); padding: 10px 0; }
+  #kiKarte summary { cursor: pointer; overflow-wrap: anywhere; }
+  #kiKarte h3 { font-size: 0.92rem; margin: 14px 0 0; }
+  .ki-sendung pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 300px; overflow: auto; font-size: 0.78rem; background: var(--feld); padding: 8px; border-radius: 6px; }
+  @media (max-width: 700px) { .ki-funktion { grid-template-columns: 1fr 1fr; } .ki-funktion b { grid-column: 1 / -1; } }
   .gespart-zeile { display: flex; flex-direction: row; justify-content: space-between; align-items: center; gap: 12px; padding: 7px 0; border-top: 1px solid var(--line); color: var(--text); font-size: 0.9rem; }
   .gespart-zeile span { min-width: 0; overflow-wrap: anywhere; }
   .gespart-zeile input { width: 20px; height: 20px; margin: 0; flex: none; }
@@ -730,13 +743,13 @@
       </section>
       <section class="card" id="gUmsaetzeKarte">
         <h2>Neue Umsätze</h2>
-        <p class="gedaempft" style="margin:0 0 8px">Sicheres erledigt die App selbst (unten unter „Automatisch erledigt“). Hier bleibt, was offen ist: Kategorie ist vom letzten gleichen Empfänger oder von der lokalen KI vorausgefüllt. Was schon im Buch steht (z. B. per Bon), mit „Schon drin“ abhaken.</p>
+        <p class="gedaempft" style="margin:0 0 8px">Sicheres erledigt die App selbst (unten unter „Automatisch erledigt“). Hier bleibt, was offen ist: Kategorie ist vom letzten gleichen Empfänger<span class="ki-text"> oder von der lokalen KI</span> vorausgefüllt. Was schon im Buch steht (z. B. per Bon), mit „Schon drin“ abhaken.</p>
         <div id="gUmsaetze"></div>
         <div class="aktionen"><button type="button" id="gAlle">Alle mit Kategorie buchen</button></div>
       </section>
       <section class="card" id="gAutoKarte" hidden>
         <h2>Automatisch erledigt</h2>
-        <p class="gedaempft" style="margin:0 0 8px">Umbuchungen zwischen deinen Banken, was schon genau so im Buch stand, bekannte Empfänger und Kategorien der lokalen KI. „Rückgängig“ nimmt die Buchung heraus, der Umsatz kommt wieder nach oben.</p>
+        <p class="gedaempft" style="margin:0 0 8px">Umbuchungen zwischen deinen Banken, was schon genau so im Buch stand, bekannte Empfänger<span class="ki-text"> und Kategorien der lokalen KI</span>. „Rückgängig“ nimmt die Buchung heraus, der Umsatz kommt wieder nach oben.</p>
         <div id="gAuto"></div>
       </section>
       <section class="card">
@@ -782,9 +795,35 @@
           <div style="align-self:end"><button class="primaer">Speichern</button></div>
         </form>
       </section>
+      <section class="card" id="kiKarte">
+        <h2>KI</h2>
+        <label class="ki-schalter"><input type="checkbox" id="kiAus"><span><b>KI ganz ausblenden</b><small class="gedaempft">Keine KI-Texte, Knöpfe und Hinweise, und es geht keine Anfrage hinaus. Geschriebene Berichte bleiben gespeichert.</small></span></label>
+        <div id="kiInhalt">
+          <div class="raster"><label>Anbieter für alles<select id="kiAnbieter"></select></label></div>
+          <p class="gedaempft" id="kiErklaerung" style="margin:8px 0"></p>
+          <div id="kiFunktionen"></div>
+          <details id="kiClaude"><summary>Claude mit eigenem Schlüssel (Anthropic-API)</summary>
+            <p class="gedaempft">Die Anfragen gehen an Anthropic in den USA und kosten Geld nach Verbrauch. Ohne Freigaben unten bekommt Claude nur Ausgaben und Kategorien.</p>
+            <div class="raster"><label>Modell<input id="kiClaudeModell" autocomplete="off" spellcheck="false"></label><label>Schlüssel<input id="kiClaudeKey" type="password" autocomplete="new-password" placeholder="nicht gesetzt"></label></div>
+            <div class="aktionen"><button type="button" class="primaer" data-ki="claude-sichern">Speichern</button><button type="button" data-ki="claude-test">Verbindung testen</button><button type="button" data-ki="claude-weg">Schlüssel löschen</button><span class="gedaempft" id="kiClaudeStand" role="status"></span></div>
+            <div data-freigabe="claude"></div></details>
+          <details id="kiEigen"><summary>Eigener Dienst (Ollama, LM Studio, OpenAI-kompatibel)</summary>
+            <p class="gedaempft" id="kiEigenLage"></p>
+            <div class="raster"><label>Adresse<input id="kiEigenAdresse" autocomplete="off" spellcheck="false" placeholder="http://localhost:11434"></label><label>Modell<input id="kiEigenModell" autocomplete="off" spellcheck="false"></label><label>Schlüssel (wenn nötig)<input id="kiEigenKey" type="password" autocomplete="new-password" placeholder="nicht gesetzt"></label></div>
+            <div class="aktionen"><button type="button" class="primaer" data-ki="eigen-sichern">Speichern</button><button type="button" data-ki="eigen-test">Verbindung testen</button><button type="button" data-ki="eigen-weg">Schlüssel löschen</button><span class="gedaempft" id="kiEigenStand" role="status"></span></div>
+            <div data-freigabe="eigen"></div></details>
+          <details id="kiMcp"><summary>Claude über die vorhandene Anbindung</summary>
+            <p class="gedaempft">Claude (Claude-App über Home Assistant oder Claude Desktop) liest nur Ausgaben und reicht den Monatsbericht selbst ein. Die App fragt dafür nichts an und es kostet keinen Schlüssel. Du bittest Claude im Chat darum. An dem, was Claude dort sieht, ändert diese Einstellung nichts.</p></details>
+          <details id="kiGesendet"><summary>Zuletzt gesendet</summary>
+            <p class="gedaempft">Die letzten zehn Anfragen an Claude und deinen eigenen Dienst, Wort für Wort. Sie liegen nur hier.</p>
+            <div id="kiGesendetListe"></div>
+            <div class="aktionen"><button type="button" data-ki="gesendet-leeren">Liste leeren</button></div></details>
+          <p class="gedaempft" id="kiHinweisSchluessel" style="margin:10px 0 0"></p>
+        </div>
+      </section>
       <section class="card" id="gespartKarte">
         <h2>Was als gespart zählt</h2>
-        <p class="gedaempft" style="margin:0 0 8px">Eingeschaltete Konten zählen als gespart: in der Übersicht, im Geldfluss, im Jahr und in den Berichten der lokalen KI. Das Sparziel misst weiter dein ganzes Vermögen. Die Kurse im Reiter Depot ändern sich dadurch nicht.</p>
+        <p class="gedaempft" style="margin:0 0 8px">Eingeschaltete Konten zählen als gespart: in der Übersicht, im Geldfluss, im Jahr<span class="ki-text"> und in den Berichten der lokalen KI</span>. Das Sparziel misst weiter dein ganzes Vermögen. Die Kurse im Reiter Depot ändern sich dadurch nicht.</p>
         <div id="gespartListe"></div>
         <div class="aktionen"><span class="gedaempft" id="gespartStand"></span><button type="button" id="gespartZurueck" hidden>Zurück zur Vorgabe</button></div>
       </section>
@@ -1847,8 +1886,11 @@ function berichtZeichnen(d) {
 let bUhr;
 addEventListener("resize", () => { clearTimeout(bUhr); bUhr = setTimeout(() => { if (bAktuell && !$('[data-seite="uebersicht"]').hidden) berichtZeichnen(bAktuell); }, 150); });
 // ---------- Analyse ----------
+const a0VerbessertSelbst = () => !ki || ki.funktionen.verbessern.start === "auto" && !ki.gruende.verbessern;
 let aZeitraum = "gesamt", aUhr = null;
 const zeitpunkt = (z) => z ? `${dmy(z.slice(0, 10))}${z.length > 10 ? `, ${z.slice(11, 16)} Uhr` : ""}` : "";
+// „Die lokale KI“, solange nichts anderes eingestellt ist.
+const KI_WER = () => (ki && (ki.anbieter !== "lokal" || Object.values(ki.funktionen).some((x) => !["standard", "lokal"].includes(x.anbieter))) ? "Die KI" : "Die lokale KI");
 const analyseLaden = sicher(async () => {
   const a = await api(`api/analyse?k=${encodeURIComponent(aZeitraum)}`);
   const gesamt = aZeitraum === "gesamt";
@@ -1859,13 +1901,13 @@ const analyseLaden = sicher(async () => {
   // Blöcke: Gesamtfazit bzw. Bericht von Claude, lokale KI, Depot, Sparvorschläge.
   // Bei der lokalen KI: Fazit, ausgearbeitete Punkte mit Beispielen und darunter 👍/👎 mit kurzem Text.
   const bloecke = [];
-  const lokalHtml = (b, extra = "") => (b.punkte && b.punkte.length ? punkteHtml(b.punkte) : "") + extra + reaktionHtml(a.reaktion);
-  if (gesamt && a.gesamt && a.gesamt.text) bloecke.push(["Gesamtfazit", a.gesamt.text, `Lokale KI, ${zeitpunkt(a.gesamt.erstellt)}`,
+  const lokalHtml = (b, extra = "") => (b.punkte && b.punkte.length ? punkteHtml(b.punkte) : "") + extra + (a.ki_zeigen && !a.ki_zeigen.verbessern ? "" : reaktionHtml(a.reaktion));
+  if (gesamt && a.gesamt && a.gesamt.text) bloecke.push(["Gesamtfazit", a.gesamt.text, `${a.gesamt.von || "Lokale KI"}, ${zeitpunkt(a.gesamt.erstellt)}`,
     lokalHtml(a.gesamt, a.gesamt.achten && a.gesamt.achten.length ? `<h3 style="margin:16px 0 0">Darauf achten</h3><ul class="achten">${a.gesamt.achten.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : "")]);
   if (!gesamt) {
     const m = a.monat;
     if (m.claude.text) bloecke.push(["Bericht von Claude", m.claude.text, zeitpunkt(m.claude.erstellt)]);
-    if (m.lokal.text) bloecke.push(["Lokale KI", m.lokal.text, zeitpunkt(m.lokal.erstellt),
+    if (m.lokal.text) bloecke.push([m.lokal.von || "Lokale KI", m.lokal.text, zeitpunkt(m.lokal.erstellt),
       lokalHtml(m.lokal, m.lokal.rezept ? `<p class="rezept">🥕 <b>Rezepttipp:</b> ${esc(m.lokal.rezept)}</p>` : "")]);
     if (m.lokal.depot) bloecke.push(["Depot & Nachrichten", m.lokal.depot, "Suchergebnisse können ungenau sein."]);
     if (m.vorschlaege.length) bloecke.push(["Sparvorschläge", m.vorschlaege.map((v) => `• ${v.titel}: ${eur(v.betrag)} pro Monat`).join("\n"), "👍/👎 dazu in der Monatsansicht beim Sparpotenzial."]);
@@ -1873,11 +1915,11 @@ const analyseLaden = sicher(async () => {
   if (!$("#aBloecke").contains(document.activeElement)) $("#aBloecke").innerHTML = bloecke.length
     ? bloecke.map(([t, x, q, mehr]) => `<section class="card"><h2>${esc(t)}</h2><p class="fazit">${esc(x)}</p>${q ? `<p class="gedaempft" style="margin:6px 0 0">${esc(q)}</p>` : ""}${mehr || ""}</section>`).join("")
     : `<section class="card"><p class="gedaempft" style="margin:0">${gesamt ? "Noch kein Gesamtfazit. Es entsteht nach jedem Monatsbericht der lokalen KI, oder oben von Hand." : "Für diesen Monat gibt es noch keinen Bericht."}</p></section>`;
-  $("#aNeuBox").hidden = !a.ki;
-  $("#aNeu").textContent = gesamt ? "Gesamtfazit neu schreiben" : "Monatsbericht neu schreiben (danach Gesamtfazit)";
+  $("#aNeuBox").hidden = a.ki_an ? !(a.ki_an[gesamt ? "gesamt" : "bericht"] && a.ki_zeigen[gesamt ? "gesamt" : "bericht"]) : !a.ki;
+  $("#aNeu").textContent = gesamt ? "Gesamtfazit neu schreiben" : a.ki_an && !a.ki_an.gesamt ? "Monatsbericht neu schreiben" : "Monatsbericht neu schreiben (danach Gesamtfazit)";
   $("#aNeu").disabled = a.laeuft;
-  $("#aNeu").title = a.laeuft ? "Die lokale KI schreibt gerade, das kann Stunden dauern." : "";
-  $("#aAnweisungenKarte").hidden = !a.ki;
+  $("#aNeu").title = a.laeuft ? `${KI_WER()} schreibt gerade, das kann Stunden dauern.` : "";
+  $("#aAnweisungenKarte").hidden = !a.ki || !!a.ki_zeigen && !a.ki_zeigen.verbessern;
   $("#hinweiseKarte").hidden = !a.ki;
   // Nicht neu aufbauen, während jemand tippt (Anweisungen und Reaktion).
   if (a.ki && !$("#aAnweisungen").contains(document.activeElement)) {
@@ -1932,14 +1974,14 @@ $("#aBloecke").addEventListener("submit", sicher(async (e) => {
   e.preventDefault();
   const gedrueckt = f.querySelector("button[data-wert][aria-pressed='true']");
   await api("api/analyse/reaktion", json("POST", { kennung: aZeitraum, wert: gedrueckt ? +gedrueckt.dataset.wert : 0, text: f.text.value.trim() }));
-  toast("Danke! Die lokale KI baut das in ihre Anweisung ein.");
+  toast(a0VerbessertSelbst() ? `Danke! ${KI_WER()} baut das in ihre Anweisung ein.` : "Danke, gespeichert.");
   document.activeElement.blur();
   await analyseLaden();
 }));
 $("#aZeitraum").onchange = (e) => { aZeitraum = e.target.value; analyseLaden(); };
 $("#aNeu").onclick = sicher(async () => {
   await api("api/analyse/neu", json("POST", { ziel: aZeitraum }));
-  toast("Die lokale KI schreibt. Das kann Stunden dauern.");
+  toast(`${KI_WER()} schreibt. Das kann Stunden dauern.`);
   await analyseLaden();
 });
 const anweisungSpeichern = async (name, text) => {
@@ -2110,16 +2152,16 @@ function tippZeichnen(ziel) {
   if (!t || !karte.querySelector(".tk-zahl")) { box?.remove(); return; }
   if (!box) { box = document.createElement("div"); box.className = "tk-tipp"; karte.append(box); }
   const b = tkTipp.bewertungen || {};
-  box.innerHTML = `<div class="kopf"><b>So wird ein Tag günstiger</b><span class="gedaempft">Tipp der lokalen KI vom ${esc(zeitpunkt(t.erstellt))}</span></div>
+  box.innerHTML = `<div class="kopf"><b>So wird ein Tag günstiger</b><span class="gedaempft">Tipp ${t.schreiber ? `von ${esc(t.schreiber)}` : "der lokalen KI"} vom ${esc(zeitpunkt(t.erstellt))}</span></div>
     <p class="tk-text">${esc(t.text)}</p>
     <div class="tk-schritte">${t.schritte.map((s, i) => `<div class="tk-schritt"><div><b>${esc(kurz(s.kategorie))}</b>${s.was ? `<span class="gedaempft">${esc(s.was)}</span>` : ""}</div>
       <span class="zahl"><b class="ab">−${esc(eur(s.betrag))}</b><small class="gedaempft">von ${esc(eur(s.heute))} pro Tag (${s.anteil} %)</small></span>
       <span class="tk-daumen"><button type="button" class="klein" data-i="${i}" data-wert="1" aria-pressed="${b[s.kategorie] === 1}" aria-label="${esc(kurz(s.kategorie))}: guter Vorschlag">👍</button><button type="button" class="klein" data-i="${i}" data-wert="-1" aria-pressed="${b[s.kategorie] === -1}" aria-label="${esc(kurz(s.kategorie))}: passt nicht">👎</button></span></div>`).join("")}</div>
     <div class="tk-fuss"><span><b>Zusammen rund ${esc(eur(t.summe))} pro Tag weniger</b> <span class="gedaempft">≈ ${esc(eur0(t.summe * 7))} pro Woche · ${esc(eur0(t.summe * 30.44))} pro Monat. Ohne Fixkosten, aus den Daten vom ${esc(dmy(t.von))} bis ${esc(dmy(t.bis))}.</span></span>
-      <button type="button" class="klein tk-neu"${tkTipp.laeuft ? " disabled" : ""}>${tkTipp.laeuft ? "Lokale KI schreibt gerade …" : "neu schreiben"}</button></div>`;
+      <button type="button" class="klein tk-neu"${tkTipp.fest ? " hidden" : ""}${tkTipp.laeuft ? " disabled" : ""}>${tkTipp.laeuft ? `${KI_WER().replace("Die lokale", "Lokale").replace("Die KI", "KI")} schreibt gerade …` : "neu schreiben"}</button></div>`;
   box.querySelector(".tk-neu").onclick = sicher(async () => {
     await api("api/tagestipp/neu", json("POST", {}));
-    toast("Die lokale KI schreibt einen neuen Tipp, das kann dauern");
+    toast(`${KI_WER()} schreibt einen neuen Tipp, das kann dauern`);
     await tippLaden();
   });
   box.querySelectorAll("[data-wert]").forEach((k) => (k.onclick = sicher(async () => {
@@ -2247,7 +2289,7 @@ const depotLaden = sicher(async () => {
   $("#dUpdate").hidden = !(d.update && d.update.text);
   if (d.update && d.update.text) {
     $("#dUpdate .fazit").textContent = d.update.text;
-    $("#dUpdate .gedaempft").textContent = `Lokale KI, ${dmy(d.update.erstellt.slice(0, 10))}. Suchergebnisse können ungenau sein.`;
+    $("#dUpdate .gedaempft").textContent = `${d.update.von || "Lokale KI"}, ${dmy(d.update.erstellt.slice(0, 10))}. Suchergebnisse können ungenau sein.`;
   }
   $("#dStand").textContent = d.zeit ? `Ältester Kurs von ${new Date(d.zeit * 1000).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })} Uhr` : "";
   for (const id of ["#dKacheln", "#dVergleich", "#dAnteil"]) $(id).hidden = !mit.length;
@@ -2308,6 +2350,100 @@ $("#dPositionen").onsubmit = sicher(async (e) => {
 });
 setInterval(() => { if (!$('[data-seite="depot"]').hidden && !dOffen && !$("#dPositionen form")) depotLaden(); }, 60000);
 
+// ---------- Einstellungen → KI ----------
+let ki = null;
+const KI_NAME = { aus: "Aus", lokal: "Lokale KI (bleibt auf dem Server)", claude: "Claude (Anthropic-API)", eigen: "Eigener Dienst", claude_mcp: "Claude reicht selbst ein" };
+const KI_START = { auto: "von selbst", knopf: "nur auf Knopfdruck", aus: "aus" };
+function kiAnwenden() {  // ganz ausblenden: Klasse blendet alles mit „ki-text“ aus, der Reiter Analyse verschwindet
+  document.documentElement.classList.toggle("ki-aus", !!ki?.ausgeblendet);
+  if (!uiEntwurf) uiAnwenden();
+}
+async function kiLaden() {
+  try { ki = await api("api/ki"); } catch (e) { return; }
+  kiAnwenden();
+}
+const opt = (w, n, wahl, aus = false) => `<option value="${w}"${w === wahl ? " selected" : ""}${aus ? " disabled" : ""}>${esc(n)}</option>`;
+function kiZeigen() {
+  if (!ki) return;
+  $("#kiAus").checked = ki.ausgeblendet;
+  $("#kiInhalt").hidden = ki.ausgeblendet;
+  $("#kiAnbieter").innerHTML = Object.entries(KI_NAME).map(([w, n]) => opt(w, w === "lokal" && !ki.lokal_da ? "Lokale KI (hier nicht vorhanden)" : n, ki.anbieter)).join("");
+  $("#kiErklaerung").textContent = { aus: "Keine Aufgabe nutzt eine KI, außer du wählst unten eine andere.", lokal: "Alles bleibt auf deinem Server. Das ist die Vorgabe.",
+    claude: "Texte gehen an Anthropic. Was genau, bestimmst du unten bei den Freigaben.", eigen: "Texte gehen an die Adresse, die du unten einträgst.",
+    claude_mcp: "Nur der Monatsbericht: Claude reicht ihn selbst ein. Alles andere ist aus." }[ki.anbieter];
+  $("#kiFunktionen").innerHTML = Object.entries(ki.namen).map(([f, n]) => {
+    const x = ki.funktionen[f], grund = ki.gruende[f];
+    return `<div class="ki-funktion" data-f="${f}"><b>${esc(n)}</b>
+      <label>Anbieter<select data-feld="anbieter">${opt("standard", "wie oben", x.anbieter)}${Object.entries(KI_NAME).filter(([w]) => w !== "claude_mcp" || f === "bericht").map(([w, t]) => opt(w, t.replace(" (bleibt auf dem Server)", ""), x.anbieter)).join("")}</select></label>
+      <label>Läuft<select data-feld="start">${Object.entries(KI_START).map(([w, t]) => opt(w, t, x.start)).join("")}</select></label>
+      <label class="ki-zeigen"><input type="checkbox" data-feld="zeigen"${x.zeigen ? " checked" : ""}> anzeigen</label>
+      <button type="button" class="klein" data-ki="start"${grund ? " disabled" : ""}>Jetzt starten</button>
+      ${grund && x.start !== "aus" ? `<span class="gedaempft ki-grund">${esc(grund)}</span>` : ""}</div>`;
+  }).join("");
+  for (const [d, kurzName] of [["claude", "Claude"], ["eigen", "Eigen"]]) {
+    $(`#ki${kurzName}Key`).value = ""; $(`#ki${kurzName}Key`).placeholder = ki.schluessel[d] ? "gespeichert (neu eingeben zum Ersetzen)" : "nicht gesetzt";
+    $(`[data-ki="${d}-weg"]`).hidden = !ki.schluessel[d];
+    const lokal = d === "eigen" && ki.eigen_lage === "lokal";
+    $(`[data-freigabe="${d}"]`).innerHTML = lokal ? `<p class="gedaempft">Dieser Dienst liegt in deinem eigenen Netz und bekommt wie die lokale KI alle Daten der Aufgabe. Freigaben gelten nur für fremde Dienste.</p>`
+      : `<h3>Was ${d === "claude" ? "Claude" : "der Dienst"} zusätzlich bekommen darf</h3><p class="gedaempft">Immer dabei: Ausgaben und Kategorien. Alles andere nur mit Haken:</p>`
+        + Object.entries(ki.datenarten).map(([a, t]) => `<label class="ki-schalter"><input type="checkbox" data-art="${a}"${ki.freigabe[d][a] ? " checked" : ""}><span>${esc(t)}</span></label>`).join("");
+  }
+  $("#kiClaudeModell").value = ki.claude.modell; $("#kiClaudeModell").placeholder = ki.claude_vorgabe;
+  $("#kiEigenAdresse").value = ki.eigen.adresse; $("#kiEigenModell").value = ki.eigen.modell;
+  $("#kiEigenLage").textContent = { lokal: "Diese Adresse liegt in deinem eigenen Rechner oder Netz: Die Daten bleiben bei dir, solange der Dienst sie nicht selbst weitergibt.",
+    fremd: "Achtung: Diese Adresse liegt außerhalb deines Netzes. Es gelten die Freigaben unten, und sie braucht https.",
+    unbekannt: "Diese Adresse lässt sich gerade nicht finden. Sie gilt als fremd.", "": "Adresse eines Dienstes mit OpenAI-Schnittstelle. Nur Adressen im eigenen Rechner oder Netz gelten als lokal." }[ki.eigen_lage];
+  $("#kiHinweisSchluessel").textContent = window.BUDGET_DESKTOP ? "Schlüssel liegen in einer eigenen Datei auf diesem Rechner (mit Verschlüsselung auf dem Mac auch verschlüsselt) und werden nie wieder angezeigt."
+    : "Schlüssel liegen in einer eigenen Datei der App und werden nie wieder angezeigt. Sie sind aber Teil der Home-Assistant-Backups: Verschlüssle deine Backups.";
+}
+const kiSpeichern = sicher(async (wert, pfad = "api/ki") => {
+  try { ki = await api(pfad, json("PUT", wert)); toast("Gespeichert"); }
+  finally { kiZeigen(); kiAnwenden(); }
+  if ("ausgeblendet" in wert || "funktionen" in wert || "anbieter" in wert) await ladeAlles({ formulare: false });
+});
+$("#kiAus").onchange = (e) => kiSpeichern({ ausgeblendet: e.target.checked });
+$("#kiAnbieter").onchange = (e) => kiSpeichern({ anbieter: e.target.value });
+$("#kiFunktionen").onchange = (e) => {
+  const f = e.target.closest("[data-f]")?.dataset.f, feld = e.target.dataset.feld;
+  if (f && feld) kiSpeichern({ funktionen: { [f]: { [feld]: feld === "zeigen" ? e.target.checked : e.target.value } } });
+};
+$("#kiKarte").addEventListener("change", (e) => {
+  const d = e.target.closest("[data-freigabe]")?.dataset.freigabe, art = e.target.dataset.art;
+  if (d && art) kiSpeichern({ freigabe: { [d]: { [art]: e.target.checked } } });
+});
+$("#kiGesendet").addEventListener("toggle", sicher(async () => {
+  if (!$("#kiGesendet").open) return;
+  const { liste } = await api("api/ki/gesendet");
+  $("#kiGesendetListe").innerHTML = liste.map((x) => `<details class="ki-sendung"><summary>${esc(x.zeit)} · ${esc(x.funktion)} an ${esc(x.ziel)} (${x.fremd ? "fremd" : "eigenes Netz"}, ${esc(x.modell)}): ${esc(x.ergebnis)}</summary>
+    <p class="gedaempft">Enthielt: ${esc(x.arten.join(", "))}</p><pre>${esc(x.system)}</pre><pre>${esc(x.nutzer)}</pre></details>`).join("") || '<p class="gedaempft">Noch nichts gesendet.</p>';
+}));
+$("#kiKarte").addEventListener("click", sicher(async (e) => {
+  const k = e.target.closest("[data-ki]"), tat = k?.dataset.ki;
+  if (!tat) return;
+  const [d, was] = tat.split("-"), Name = { claude: "Claude", eigen: "Eigen" }[d];
+  if (tat === "start") {
+    await api("api/ki/start", json("POST", { funktion: k.closest("[data-f]").dataset.f }));
+    toast("Gestartet. Das kann dauern.");
+  } else if (tat === "gesendet-leeren") {
+    await api("api/ki/gesendet/leeren", json("POST", {}));
+    $("#kiGesendetListe").innerHTML = '<p class="gedaempft">Noch nichts gesendet.</p>';
+  } else if (was === "weg") await kiSpeichern({ dienst: d, schluessel: null }, "api/ki/schluessel");
+  else if (was === "sichern") {
+    const key = $(`#ki${Name}Key`).value.trim();
+    const wert = d === "claude" ? { claude: { modell: $("#kiClaudeModell").value.trim() || ki.claude_vorgabe } }
+      : { eigen: { adresse: $("#kiEigenAdresse").value.trim(), modell: $("#kiEigenModell").value.trim() } };
+    ki = await api("api/ki", json("PUT", wert));  // erst die Adresse, dann der Schlüssel dafür
+    if (key) ki = await api("api/ki/schluessel", json("PUT", { dienst: d, schluessel: key }));
+    kiZeigen();
+    toast("Gespeichert");
+  } else if (was === "test") {
+    const s = $(`#ki${Name}Stand`);
+    s.textContent = "Teste … (ohne Finanzdaten)"; k.disabled = true;
+    try { const r = await api("api/ki/test", json("POST", { dienst: d })); s.textContent = `Verbindung klappt (${r.sekunden} s).`; }
+    catch (ex) { s.textContent = ex.message; }
+    finally { k.disabled = false; }
+  }
+}));
 function gespartZeigen(g) {
   $("#gespartKarte").hidden = !g || !g.konten.length;
   if (!g) return;
@@ -2330,6 +2466,8 @@ $("#gespartZurueck").onclick = () => gespartSetzen(null);
 const einstellungenLaden = sicher(async () => {
   const e = await api("api/einstellungen");
   gespartZeigen(e.gespart);
+  await kiLaden();
+  kiZeigen();
   designZeigen(e.design, e.farben);
   modusZeigen(e.modus);
   uiUebernehmen(e);
@@ -2534,7 +2672,7 @@ function uiAnordnung(g = geraet(), roh = uiGespeichert[g]) {
   for (const k of kids) if (!karten.some((x) => x.id === k)) karten.splice(einfuegen(karten, kids, k, (x) => x.id), 0, masse(k));
   return { reiter, reiterWeg: weg, karten, kartenWeg, start: a?.start || "", eigen: !!a };
 }
-const uiSichtbar = (a, t) => t === "einstellungen" || !a.reiterWeg.has(t) && !(window.BUDGET_DESKTOP && t === "bank");
+const uiSichtbar = (a, t) => t === "einstellungen" || !(ki?.ausgeblendet && t === "analyse") && !a.reiterWeg.has(t) && !(window.BUDGET_DESKTOP && t === "bank");
 function uiStartreiter() {
   const a = uiAnordnung();
   if (REITER.includes(a.start) && uiSichtbar(a, a.start)) return a.start;
@@ -2941,7 +3079,7 @@ const bankLaden = sicher(async () => {
     if (u.duplikat) return `Steht wohl schon im Buch: ${esc(u.duplikat.beschreibung)} (${dmy(u.duplikat.datum).slice(0, 6)})`;
     if (u.ki_duplikat) return `KI: steht wohl schon im Buch: ${esc(u.ki_duplikat.beschreibung)} (${dmy(u.ki_duplikat.datum).slice(0, 6)})`;
     if (p) return `Gegenstück bei ${esc(g.banken[p.bank])}: ${esc(p.name)} (${dmy(p.datum).slice(0, 6)})`;
-    if (u.ki === "wartet") return "KI prüft …";
+    if (u.ki === "wartet" && g.ki_wartet !== false) return "KI prüft …";
     if (!u.vorschlag && u.ki_vorschlag) return "Kategorie von der KI";
     return "";
   };
@@ -2967,7 +3105,7 @@ const bankLaden = sicher(async () => {
   // Solange die KI noch prüft, alle 20 s nachsehen (nur, wenn der Reiter Bank offen ist).
   clearTimeout(gUhr);
   // Ist die KI fertig, hat die Automatik womöglich gebucht: Salden und Buchungen gleich mitladen.
-  const wartet = g.umsaetze.some((u) => u.ki === "wartet");
+  const wartet = g.ki_wartet !== false && g.umsaetze.some((u) => u.ki === "wartet");
   if (gWartete && !wartet) ladeAlles({ formulare: false }).catch(() => {});
   gWartete = wartet;
   if (wartet) gUhr = setTimeout(() => { if (!$('[data-seite="bank"]').hidden) bankLaden(); }, 20000);
@@ -3018,6 +3156,7 @@ async function starten() {
   $("#app").hidden = !buch;
   if (!buch) return;
   uiUebernehmen(await api("api/einstellungen").catch(() => ({})));
+  await kiLaden();
   await ladeAlles();
   formLeeren(); wLeeren();
   zeige(uiStartreiter());

@@ -45,6 +45,20 @@ Woche (ab 3 Uhr) und nach jedem Monatsbericht, dazu „neu schreiben“. Die KI 
 (nur echte variable Kategorien, 1 bis 60 %, ähnlich große Anteile) und rechnet die Beträge. Sätze mit Geldbeträgen oder Prozenten
 der KI fallen weg. Datei: `tagestipp.json`, 👍/👎 in `tagestipp_rueckmeldung.json`. Ohne KI oder ohne Tipp fehlt der Bereich.
 
+## KI einstellen
+
+Einstellungen → KI (`ki_anbieter.py`): Anbieter für alles und je Aufgabe abweichend, dazu von selbst / nur auf Knopfdruck / aus und
+anzeigen / ausblenden. Anbieter: lokale KI (Vorgabe), Claude über die Anthropic-API, ein eigener OpenAI-kompatibler Dienst, aus;
+den Monatsbericht kann Claude auch selbst über die vorhandene Anbindung einreichen. Ohne Einstellung bleibt alles wie bisher.
+
+- **Was hinausgeht:** Claude und fremde Dienste bekommen nur Ausgaben und Kategorien. Einnahmen, Salden, Sparziel, Depot, Persönliches,
+  frühere Berichte und Bankumsätze brauchen je eine eigene Freigabe. Die letzten zehn Anfragen stehen unter „Zuletzt gesendet“.
+- **Lokal** ist ein eigener Dienst nur, wenn alle Adressen seines Namens im eigenen Rechner oder Netz liegen (127/8, 10/8, 172.16/12,
+  192.168/16, ::1, fc00::/7). Fremde Dienste brauchen https. Weiterleitungen und Proxys werden nicht benutzt.
+- **Schlüssel:** `ki_schluessel.json` (Rechte 600, im Desktop-Programm mit Tresor verschlüsselt), nie im Panel, Export oder Protokoll.
+  Im Add-on sind sie Teil der HA-Backups. Wechselt die Adresse des eigenen Dienstes, verfallen Schlüssel und Freigaben.
+- Geht eine Anfrage schief, bleibt es beim Fehler; die App weicht nie auf einen anderen Anbieter aus.
+
 ## Was als gespart zählt
 
 Einstellungen → „Was als gespart zählt“: ein Schalter je Aktiva-Konto, gespeichert nach Konto-ID in `einstellungen.json`

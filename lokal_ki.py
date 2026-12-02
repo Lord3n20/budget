@@ -22,7 +22,9 @@ import ausgaben
 import bank
 import buch
 import depot
+import ki_anbieter
 from buch import BuchFehler, DATA, json_laden, json_speichern, lock
+from ki_anbieter import ALLES
 
 URL = os.environ.get("BUDGET_KI_URL", "").rstrip("/")
 SUCHE = os.environ.get("BUDGET_SUCHE_URL", "").rstrip("/")  # App „Suche (SearXNG)“
@@ -59,8 +61,8 @@ def profil():
     return str(json_laden(DATA / "einstellungen.json", {}).get("ki_profil") or "").strip()
 
 
-def profil_zeilen():
-    return [f"Angaben zur Person: {profil()}"] if profil() else []
+def profil_zeilen(frei=ALLES):
+    return [f"Angaben zur Person: {profil()}"] if profil() and "person" in frei else []
 
 
 PAKET = 12
@@ -69,11 +71,26 @@ zustand = {"bank": "", "bericht": ""}
 _bank_lauf = threading.Lock()
 
 
-def an():
-    return bool(URL)
+def an(funktion=None):
+    """Ob die KI diese Aufgabe (oder irgendeine) machen kann; welche KI das ist, steht in ki_anbieter."""
+    if not ki_anbieter.eingestellt():
+        return bool(URL)
+    return any(not ki_anbieter.grund(f) for f in ([funktion] if funktion else ki_anbieter.FUNKTIONEN))
 
 
-def frage(system, nutzer, max_tokens=300, denken=False, timeout=3600):
+def _plan(funktion):
+    p = ki_anbieter.plan(funktion)
+    if not p:
+        raise BuchFehler(f"{ki_anbieter.FUNKTIONEN[funktion]}: {ki_anbieter.grund(funktion)}")
+    return p
+
+
+def frage(system, nutzer, max_tokens=300, denken=False, timeout=3600, plan=None):
+    if plan and plan.anbieter != "lokal":
+        text = ki_anbieter.senden(plan, system, nutzer, max_tokens, timeout)
+        return re.sub(r"(?s)<think>.*?</think>", "", text).replace("<think>", "").strip()
+    if plan and ki_anbieter.plan(plan.funktion) != plan:
+        raise OSError("KI: Einstellungen inzwischen geändert, nichts gesendet")
     koerper = {"messages": [{"role": "system", "content": system}, {"role": "user", "content": nutzer}],
                "max_tokens": max_tokens, "temperature": 0, "enable_thinking": denken,
                "chat_template_kwargs": {"enable_thinking": denken}}
@@ -95,11 +112,12 @@ def frage(system, nutzer, max_tokens=300, denken=False, timeout=3600):
 
 # ---------- Bank ----------
 
-def _kategorien(konten):
-    return sorted(k["pfad"] for k in konten.values() if k["typ"] in ("EXPENSE", "INCOME") and not k["platzhalter"])
+def _kategorien(konten, frei=ALLES):
+    typen = ("EXPENSE", "INCOME") if "einnahmen" in frei else ("EXPENSE",)
+    return sorted(k["pfad"] for k in konten.values() if k["typ"] in typen and not k["platzhalter"])
 
 
-def _beispiele(konten, buchungen, umsaetze=(), anzahl=40):
+def _beispiele(konten, buchungen, umsaetze=(), anzahl=40, frei=ALLES):
     """Frühere Zuordnungen (Beschreibung → Kategorie), je Beschreibung einmal.
 
     Zuerst die, deren Wörter zu den gefragten Umsätzen passen (z. B. derselbe Händler mit anderer Nummer),
@@ -112,7 +130,7 @@ def _beispiele(konten, buchungen, umsaetze=(), anzahl=40):
     for b in sorted(buchungen, key=lambda b: b["datum"], reverse=True):
         art, _, pos, einfach = buch.einordnen(konten, b)
         name = b["beschreibung"].strip()
-        if art in ("ausgabe", "einnahme") and einfach and len(pos) == 1 and name.lower() not in gesehen:
+        if art in (("ausgabe", "einnahme") if "einnahmen" in frei else ("ausgabe",)) and einfach and len(pos) == 1 and name.lower() not in gesehen:
             gesehen.add(name.lower())
             zeile = f"{name[:60]} -> {konten[pos[0]['konto']]['pfad']}"
             (passend if bank.woerter(name) & gesucht else neueste).append(zeile)
@@ -123,19 +141,20 @@ def _zeile(u):
     return f"{u['datum']} | {u['name']} | Zweck: {u['zweck'][:100] or '-'} | {u['betrag'] / 100:.2f} EUR"
 
 
-def kategorien_fragen(umsaetze, konten, buchungen):
+def kategorien_fragen(umsaetze, konten, buchungen, plan=None):
     """{umsatz_id: konto_id} für die Umsätze, bei denen die KI eine Kategorie aus der Liste nennt."""
     if not umsaetze:
         return {}
-    pfade = _kategorien(konten)
+    frei = plan.frei if plan else ALLES
+    pfade = _kategorien(konten, frei)
     system = ("Du ordnest Bankumsätze genau einer Kategorie zu. Negative Beträge sind "
               "Ausgaben, positive Einnahmen oder Erstattungen (dann die Ausgabenkategorie des Kaufs). Kategorien:\n"
               + "\n".join(f"- {p}" for p in pfade) + f"\n- {UMBUCHUNG}\n\nFrühere Zuordnungen:\n"
-              + "\n".join(_beispiele(konten, buchungen, umsaetze))
-              + "".join(f"\n\n{z}" for z in profil_zeilen()) +
+              + "\n".join(_beispiele(konten, buchungen, umsaetze, frei=frei))
+              + "".join(f"\n\n{z}" for z in profil_zeilen(frei)) +
               "\n\nAntworte je Umsatz mit genau einer Zeile 'Nummer: Kategorie', die Kategorie exakt wie in der Liste, sonst nichts.")
     nutzer = "\n".join(f"{i + 1}. {_zeile(u)}" for i, u in enumerate(umsaetze))
-    antwort = frage(system, nutzer, max_tokens=40 * len(umsaetze) + 40)
+    antwort = frage(system, nutzer, max_tokens=40 * len(umsaetze) + 40, plan=plan)
     nach_pfad = {p.lower(): next(k["id"] for k in konten.values() if k["pfad"] == p) for p in pfade}
     ergebnis = {}
     for m in re.finditer(r"(?m)^\W*(\d+)\s*[:.)-]\s*(.+?)\s*$", antwort):
@@ -150,7 +169,7 @@ def kategorien_fragen(umsaetze, konten, buchungen):
     return ergebnis
 
 
-def duplikate_fragen(umsaetze):
+def duplikate_fragen(umsaetze, plan=None):
     """{umsatz_id: kandidat} für Umsätze, deren Einkauf laut KI schon im Buch steht."""
     if not umsaetze:
         return {}
@@ -164,7 +183,7 @@ def duplikate_fragen(umsaetze):
         teile.append(f"{i + 1}. Umsatz: {_zeile(u)}")
         for j, k in enumerate(u["kandidaten"]):
             teile.append(f"   {'abc'[j]}) {k['datum']} | {k['beschreibung']} | {k['betrag'] / 100:.2f} EUR | {k['konto']}")
-    antwort = frage(system, "\n".join(teile), max_tokens=12 * len(umsaetze) + 20)
+    antwort = frage(system, "\n".join(teile), max_tokens=12 * len(umsaetze) + 20, plan=plan)
     ergebnis = {}
     for m in re.finditer(r"(?mi)^\W*(\d+)\s*[:.)-]\s*([abc]|keine)\b", antwort):
         i = int(m[1]) - 1
@@ -177,9 +196,10 @@ def duplikate_fragen(umsaetze):
 
 def bank_einordnen():
     """Arbeitet alle wartenden Umsätze in Paketen ab. Läuft höchstens einmal gleichzeitig."""
-    if not an() or not _bank_lauf.acquire(blocking=False):
+    if not an("bank") or not _bank_lauf.acquire(blocking=False):
         return
     try:
+        plan = _plan("bank")
         while True:
             daten = json_laden(bank.BANK, {})
             wartend = [u for u in daten.get("umsaetze", []) if u["status"] == "offen" and u.get("ki") == "wartet"][:PAKET]
@@ -188,8 +208,10 @@ def bank_einordnen():
                 return
             zustand["bank"] = f"KI ordnet {len(wartend)} Umsätze ein …"
             konten, buchungen = buch.lesen()
-            kategorie = kategorien_fragen([u for u in wartend if not u.get("sicher")], konten, buchungen)
-            doppelt = duplikate_fragen([u for u in wartend if u.get("kandidaten")])
+            # Ohne Freigabe der Einnahmen gehen Eingänge nicht an einen fremden Dienst; sie bleiben zum Einordnen von Hand.
+            fragbar = [u for u in wartend if u["betrag"] < 0 or "einnahmen" in plan.frei]
+            kategorie = kategorien_fragen([u for u in fragbar if not u.get("sicher")], konten, buchungen, plan)
+            doppelt = duplikate_fragen([u for u in fragbar if u.get("kandidaten")], plan)
             with lock:
                 daten = json_laden(bank.BANK, {})
                 nach_id = {u["id"]: u for u in daten.get("umsaetze", [])}
@@ -213,8 +235,8 @@ def bank_einordnen():
         _bank_lauf.release()
 
 
-def bank_anstossen():
-    if an():
+def bank_anstossen(von_hand=False):
+    if an("bank") and (von_hand or ki_anbieter.von_selbst("bank")):
         threading.Thread(target=bank_einordnen, daemon=True).start()
 
 
@@ -225,7 +247,7 @@ def _vormonat(heute):
     return f"{erster.year}-{erster.month:02d}"
 
 
-def bericht_eingabe(monat):
+def bericht_eingabe(monat, frei=ALLES):
     """Dieselben Daten wie Claude (nur Ausgaben): Summen, Vormonat, Ø der drei Monate davor, Posten, Festes."""
     m = ausgaben.w_monat({"monat": monat})
     jahr, mon = int(monat[:4]), int(monat[5:])
@@ -264,7 +286,7 @@ def bericht_eingabe(monat):
                 f"{n} {v[0] / 100:.2f} ({v[1]}x, Ø {davor_summe.get(k['kategorie'], {}).get(n, 0) / 100:.2f})" for n, v in haendler))
     alt = (json_laden(ausgaben.BERICHTE, {}).get(davor[0]) or {})
     alte_vorschlaege = alt.get("vorschlaege") or (alt.get("lokal") or {}).get("vorschlaege") or []
-    if alte_vorschlaege:
+    if alte_vorschlaege and "berichte" in frei:
         teile.append("Sparvorschläge aus dem Bericht zum Vormonat (prüfe, ob sie gewirkt haben):")
         teile += [f"- {v['titel']}: {v['betrag'] / 100:.2f} EUR ({v.get('kategorie') or 'ohne Kategorie'})" for v in alte_vorschlaege]
     teile.append("Größte Posten:")
@@ -282,8 +304,12 @@ def bericht_eingabe(monat):
     b, st = budget.bericht(monat), budget.stand()
     quote = f"{(b['einnahmen'] - b['gesamt']) / b['einnahmen'] * 100:.0f} %" if b["einnahmen"] > 0 else "-"
     quellen = ", ".join(f"{q['name']} {q['betrag'] / 100:.2f}" for q in b["einnahmequellen"]) or "-"
-    teile.append(f"Einnahmen im Monat: {b['einnahmen'] / 100:.2f} EUR ({quellen}); "
-                 f"{'auf Sparkonten' if st['gespart_eigen'] else 'ins Depot'}: {b['ins_depot'] / 100:.2f} EUR; Sparquote: {quote}.")
+    gespart = f"{'auf Sparkonten' if st['gespart_eigen'] else 'ins Depot'}: {b['ins_depot'] / 100:.2f} EUR"
+    if "einnahmen" in frei:
+        teile.append(f"Einnahmen im Monat: {b['einnahmen'] / 100:.2f} EUR ({quellen}); "
+                     + (f"{gespart}; " if "depot" in frei else "") + f"Sparquote: {quote}.")
+    elif "depot" in frei:
+        teile.append(f"Im Monat {gespart}.")
     # Rückblick über ein Jahr: Ausgaben, Einnahmen und die größten Kategorien je Monat.
     rueckblick = [f"{jahr - (mon - k <= 0)}-{(mon - k - 1) % 12 + 1:02d}" for k in range(12, 0, -1)]
     zeilen_rb = []
@@ -296,24 +322,27 @@ def bericht_eingabe(monat):
         except (BuchFehler, KeyError, ValueError):
             ein = 0
         groesste = ", ".join(f"{k.split(':', 1)[-1]} {v / 100:.0f}" for k, v in sorted(summen.items(), key=lambda x: -x[1])[:5])
-        zeilen_rb.append(f"- {r}: Ausgaben {sum(summen.values()) / 100:.2f}, Einnahmen {ein / 100:.2f} EUR ({groesste})")
+        zeilen_rb.append(f"- {r}: Ausgaben {sum(summen.values()) / 100:.2f}"
+                         + (f", Einnahmen {ein / 100:.2f}" if "einnahmen" in frei else "") + f" EUR ({groesste})")
     if zeilen_rb:
-        teile.append("Rückblick der letzten 12 Monate (Ausgaben, Einnahmen, größte Kategorien in EUR):")
+        teile.append(f"Rückblick der letzten 12 Monate (Ausgaben, {'Einnahmen, ' if 'einnahmen' in frei else ''}größte Kategorien in EUR):")
         teile += zeilen_rb
     berichte = json_laden(ausgaben.BERICHTE, {})
     fruehere = [(k, (v.get("lokal") or {}).get("text") or v.get("text")) for k, v in sorted(berichte.items())
                 if "W" not in k and k < monat]
     fruehere = [(k, t) for k, t in fruehere if t][-3:]
-    if fruehere:
+    if fruehere and "berichte" in frei:
         teile.append("Deine früheren Fazits (wiederhole keine Tipps und keine Rezepte daraus):")
         teile += [f"- {k}: {t[:600]}" for k, t in fruehere]
-    teile += rueckmeldung_zeilen()
-    teile += vermoegen_zeilen(st)
+    teile += rueckmeldung_zeilen(frei)
+    teile += vermoegen_zeilen(st, frei)
     return "\n".join(teile)
 
 
-def rueckmeldung_zeilen():
+def rueckmeldung_zeilen(frei=ALLES):
     """Angaben zur Person, Hinweise, 👍/👎 der letzten zwölf Monate und Reaktionen auf frühere Berichte."""
+    if "person" not in frei:
+        return []
     teile = profil_zeilen()
     letzte = sorted(reaktionen().items(), key=lambda x: x[1].get("zeit", ""))[-5:]
     if letzte:
@@ -334,16 +363,25 @@ def rueckmeldung_zeilen():
     return teile
 
 
-def vermoegen_zeilen(st):
-    """Kontostände, Vermögen, Depot und Sparziel (nur für die lokale KI)."""
-    teile = ["Kontostände heute:"]
-    teile += [f"- {k['pfad']}: {k['saldo'] / 100:.2f} EUR" for k in st["konten"]]
-    teile.append(f"Vermögen: {st['vermoegen'] / 100:.2f} EUR, davon {'erspart' if st['gespart_eigen'] else 'im Depot (zählt als erspart)'}: {st['erspartes'] / 100:.2f} EUR.")
-    teile += depot_zeilen()
-    if st["ziel"]:
+def vermoegen_zeilen(st, frei=ALLES):
+    """Kontostände, Vermögen, Depot und Sparziel (lokale KI; andere nur, was freigegeben ist)."""
+    teile = []
+    erspart = f"{'erspart' if st['gespart_eigen'] else 'im Depot (zählt als erspart)'}: {st['erspartes'] / 100:.2f} EUR."
+    if "salden" in frei:
+        teile.append("Kontostände heute:")
+        # Ohne Freigabe des Depots auch keine Konten, die dazugehören oder als gespart zählen.
+        teile += [f"- {k['pfad']}: {k['saldo'] / 100:.2f} EUR" for k in st["konten"] if "depot" in frei or not (k["depot"] or k["gespart"])]
+        if "depot" in frei:
+            teile.append(f"Vermögen: {st['vermoegen'] / 100:.2f} EUR, davon {erspart}")
+    elif "depot" in frei:
+        teile.append(f"Davon {erspart}".replace("Davon erspart", "Erspart").replace("Davon im", "Im"))
+    if "depot" in frei:
+        teile += depot_zeilen()
+    if st["ziel"] and "sparziel" in frei:
         z = st["ziel"]
-        teile.append(f"Sparziel: {z['betrag'] / 100:.2f} EUR Vermögen bis {z['datum']}, fehlt {z['fehlt'] / 100:.2f} EUR, "
-                     f"also {z['pro_monat'] / 100:.2f} EUR pro Monat.")
+        # Was noch fehlt, verrät zusammen mit dem Ziel das Vermögen.
+        teile.append(f"Sparziel: {z['betrag'] / 100:.2f} EUR Vermögen bis {z['datum']}"
+                     + (f", fehlt {z['fehlt'] / 100:.2f} EUR, also {z['pro_monat'] / 100:.2f} EUR pro Monat." if {"salden", "depot"} <= frei else "."))
     return teile
 
 
@@ -474,14 +512,14 @@ def suchen(anfrage, anzahl=3, nachrichten=False, zeitraum="month"):
             for t in treffer[:anzahl] if t.get("content")]
 
 
-def netz_fakten():
+def netz_fakten(frei=ALLES):
     """Aktuelles aus dem Netz für den Bericht. In die Suche gehen nur allgemeine Fragen und die ISINs, nie Beträge."""
     if not SUCHE:
         return ""
     heute = date.today()
     fragen = [f"Tagesgeld Zinsen Vergleich {heute.year}", "EZB Leitzins aktuell", f"Inflationsrate Deutschland {heute.year}"]
     try:
-        positionen = [z for z in depot.uebersicht(warten=False)["positionen"] if z.get("isin")]
+        positionen = [z for z in depot.uebersicht(warten=False)["positionen"] if z.get("isin")] if "depot" in frei else []
     except (OSError, BuchFehler, ValueError, KeyError):
         positionen = []
     fragen = [(f, False) for f in fragen]
@@ -531,6 +569,7 @@ DEPOT_FORMAT = "Antworte nur mit dem Text des Depot-Updates, ohne JSON."
 
 
 def depot_update_erstellen():
+    plan = _plan("depot")
     zeilen = depot_zeilen()
     if not zeilen:
         return False
@@ -543,14 +582,14 @@ def depot_update_erstellen():
                 netz.append(f"{'Nachrichten der Woche' if news else 'Kennzahlen'} „{f}“:")
                 netz += [f"- {t}" for t in treffer]
     eigene = hinweise()
-    daten = "\n".join(zeilen + profil_zeilen() + ([f"Hinweise des Nutzers: {eigene}"] if eigene else [])
+    daten = "\n".join(zeilen + profil_zeilen(plan.frei) + ([f"Hinweise des Nutzers: {eigene}"] if eigene and "person" in plan.frei else [])
                       + (["Aus dem Netz (können ungenau sein):"] + netz if netz else ["Keine Suchergebnisse."]))
-    text = frage(anweisung("depot") + "\n\n" + DEPOT_FORMAT, daten, max_tokens=4000, denken=True, timeout=6 * 3600).strip()
+    text = frage(anweisung("depot", plan.frei) + "\n\n" + DEPOT_FORMAT, daten, max_tokens=4000, denken=True, timeout=6 * 3600, plan=plan).strip()
     if not text or text.startswith("{"):
         raise OSError("KI: Depot-Update leer oder unlesbar")
     jahr, woche, _ = date.today().isocalendar()
     json_speichern(DEPOT_UPDATE, {"woche": f"{jahr}-W{woche:02d}", "text": text[:4000],
-                                  "erstellt": time.strftime("%Y-%m-%d %H:%M")})
+                                  "erstellt": time.strftime("%Y-%m-%d %H:%M"), **_von(plan)})
     return True
 
 
@@ -564,27 +603,33 @@ def depot_update_faellig(jetzt):
     return time.time() - json_laden(ZUSTAND, {}).get("depot_versuch", 0) > 6 * 3600
 
 
+def _von(plan):
+    """Wer den Text geschrieben hat; die lokale KI steht wie bisher ohne Angabe da."""
+    return {"von": plan.name} if plan.name else {}
+
+
 def bericht_erstellen(monat):
     """Zwei Durchgänge: Entwurf, dann Prüfung gegen die Daten. Darf zusammen Stunden dauern."""
-    system = anweisung() + "\n\n" + FORMAT
-    daten = bericht_eingabe(monat)
-    netz = netz_fakten()
+    plan = _plan("bericht")
+    system = anweisung(frei=plan.frei) + "\n\n" + FORMAT
+    daten = bericht_eingabe(monat, plan.frei)
+    netz = netz_fakten(plan.frei)
     if netz:
         daten += "\n\n" + netz
     zeilen = buch.ausgabezeilen(f"{monat}-01", f"{monat}-31")
-    b = _bericht_lesen(frage(system, daten, max_tokens=_platz(system, daten), denken=True, timeout=10 * 3600), zeilen)
+    b = _bericht_lesen(frage(system, daten, max_tokens=_platz(system, daten), denken=True, timeout=10 * 3600, plan=plan), zeilen)
     entwurf = json.dumps({"fazit": b["text"], "punkte": [{**p, "beispiele": [{"datum": x["datum"], "beschreibung": x["beschreibung"]}
                                                                                for x in p["beispiele"]]} for p in b["punkte"]],
                           "rezept": b["rezept"], "vorschlaege": b["vorschlaege"], "depot": b["depot"]}, ensure_ascii=False)
     try:
-        system2 = anweisung("pruefung") + "\n\nAnweisung:\n" + anweisung() + "\n\n" + FORMAT
+        system2 = anweisung("pruefung", plan.frei) + "\n\nAnweisung:\n" + anweisung(frei=plan.frei) + "\n\n" + FORMAT
         nutzer2 = f"Daten:\n{daten}\n\nEntwurf:\n{entwurf}"
-        geprueft = _bericht_lesen(frage(system2, nutzer2, max_tokens=_platz(system2, nutzer2), denken=True, timeout=10 * 3600), zeilen)
+        geprueft = _bericht_lesen(frage(system2, nutzer2, max_tokens=_platz(system2, nutzer2), denken=True, timeout=10 * 3600, plan=plan), zeilen)
         # Streicht die Prüfung alle Punkte, bleiben die des Entwurfs.
         b = {**geprueft, "punkte": geprueft["punkte"] or b["punkte"]}
     except OSError as ex:
         print(f"KI (Bericht): Prüfung fehlgeschlagen, Entwurf bleibt ({ex})")
-    zusatz = {k: b[k] for k in ("depot", "punkte", "rezept") if b[k]} or None
+    zusatz = {**{k: b[k] for k in ("depot", "punkte", "rezept") if b[k] and (k != "depot" or "depot" in plan.frei)}, **_von(plan)} or None
     try:
         ausgaben.bericht_speichern(monat, b["text"], b["vorschlaege"], lokal=True, zusatz=zusatz)
     except BuchFehler:
@@ -632,7 +677,9 @@ def vorgabe(name):
     return ANWEISUNGEN[name][1]
 
 
-def anweisung(name="bericht"):
+def anweisung(name="bericht", frei=ALLES):
+    if "person" not in frei:
+        return ANWEISUNGEN[name][1]  # eigene Fassungen können Persönliches enthalten: dann der neutrale Text der App
     return str(_eigene().get(name) or "").strip() or vorgabe(name)
 
 
@@ -658,7 +705,7 @@ def anweisungen_liste():
             for n, (t, _, f) in ANWEISUNGEN.items()]
 
 
-def gesamt_eingabe():
+def gesamt_eingabe(frei=ALLES):
     """Alles über den ganzen Zeitraum: Summen, jeder Monat einzeln, die Monatsfazits, Vermögen und Depot."""
     import budget  # erst hier: budget importiert dieses Modul
     konten, buchungen = buch.lesen()
@@ -668,11 +715,13 @@ def gesamt_eingabe():
     voll = g["schnitt_monate"]
     teile = [f"Zeitraum: {monate[0]} bis {monate[-1]}, davon {len(voll)} volle Monate"
              + (f" ({laufend} läuft noch)." if laufend in monate else "."),
-             f"Gesamt: Ausgaben {g['ausgaben'] / 100:.2f} EUR, Einnahmen {g['einnahmen'] / 100:.2f} EUR, "
-             f"Kursgewinne {g['kurs'] / 100:.2f} EUR; Ø Ausgaben je vollem Monat {g['ausgaben_schnitt'] / 100:.2f} EUR.",
+             f"Gesamt: Ausgaben {g['ausgaben'] / 100:.2f} EUR"
+             + (f", Einnahmen {g['einnahmen'] / 100:.2f} EUR" if "einnahmen" in frei else "")
+             + (f", Kursgewinne {g['kurs'] / 100:.2f} EUR" if {"einnahmen", "depot"} <= frei else "") + f"; Ø Ausgaben je vollem Monat {g['ausgaben_schnitt'] / 100:.2f} EUR.",
              "Kategorien (Summe | Ø je vollem Monat, EUR):"]
     teile += [f"- {k['pfad']}: {k['betrag'] / 100:.2f} | {k['schnitt'] / 100:.2f}" for k in g["kategorien"][:25]]
-    teile.append("Jeder Monat (Ausgaben, Einnahmen, Sparquote, größte Kategorien in EUR):")
+    mit_ein = "einnahmen" in frei
+    teile.append(f"Jeder Monat (Ausgaben, {'Einnahmen, Sparquote, ' if mit_ein else ''}größte Kategorien in EUR):")
     for m in monate:
         summen, anzahl = ausgaben.monatssummen(m)
         try:
@@ -682,12 +731,12 @@ def gesamt_eingabe():
         aus = sum(summen.values())
         quote = f"{(ein - aus) / ein * 100:.0f} %" if ein > 0 else "-"
         groesste = ", ".join(f"{k.split(':', 1)[-1]} {v / 100:.0f}" for k, v in sorted(summen.items(), key=lambda x: -x[1])[:5])
-        teile.append(f"- {m}{' (läuft)' if m == laufend else ''}: Ausgaben {aus / 100:.2f}, Einnahmen {ein / 100:.2f}, "
-                     f"Sparquote {quote}, {anzahl} Buchungen ({groesste or '-'})")
+        teile.append(f"- {m}{' (läuft)' if m == laufend else ''}: Ausgaben {aus / 100:.2f}, "
+                     + (f"Einnahmen {ein / 100:.2f}, Sparquote {quote}, " if mit_ein else "") + f"{anzahl} Buchungen ({groesste or '-'})")
     berichte = json_laden(ausgaben.BERICHTE, {})
     fazits = [(k, (v.get("lokal") or {}).get("text") or v.get("text")) for k, v in sorted(berichte.items()) if "W" not in k]
     fazits = [(k, t) for k, t in fazits if t]
-    if fazits:
+    if fazits and "berichte" in frei:
         teile.append("Die bisherigen Monatsfazits:")
         teile += [f"- {k}: {t[:500]}" for k, t in fazits[-12:]]
     alle = buch.ausgabezeilen()
@@ -703,14 +752,15 @@ def gesamt_eingabe():
             h[1] += 1
         teile.append("Häufigste Händler (Summe, Anzahl):")
         teile += [f"- {n}: {v[0] / 100:.2f} EUR, {v[1]}x" for n, v in sorted(haendler.items(), key=lambda x: -x[1][0])[:15]]
-    teile += rueckmeldung_zeilen()
-    teile += vermoegen_zeilen(budget.stand())
+    teile += rueckmeldung_zeilen(frei)
+    teile += vermoegen_zeilen(budget.stand(), frei)
     return "\n".join(teile)
 
 
 def gesamt_erstellen():
-    system, daten = anweisung("gesamt") + "\n\n" + GESAMT_FORMAT, gesamt_eingabe()
-    antwort = frage(system, daten, max_tokens=_platz(system, daten), denken=True, timeout=10 * 3600).strip()
+    plan = _plan("gesamt")
+    system, daten = anweisung("gesamt", plan.frei) + "\n\n" + GESAMT_FORMAT, gesamt_eingabe(plan.frei)
+    antwort = frage(system, daten, max_tokens=_platz(system, daten), denken=True, timeout=10 * 3600, plan=plan).strip()
     try:
         roh = _json(antwort)
         aus = {"text": str(roh["fazit"]).strip()[:6000], "punkte": _punkte(roh.get("punkte"), buch.ausgabezeilen()),
@@ -722,7 +772,7 @@ def gesamt_erstellen():
         aus = {"text": antwort[:6000]}
     if not aus["text"]:
         raise OSError("KI: Gesamtfazit leer")
-    json_speichern(GESAMT, {**aus, "erstellt": time.strftime("%Y-%m-%d %H:%M")})
+    json_speichern(GESAMT, {**aus, "erstellt": time.strftime("%Y-%m-%d %H:%M"), **_von(plan)})
 
 
 # ---------- Tagestipp: wie sich die Tageskosten über mehrere Kategorien senken lassen ----------
@@ -768,7 +818,7 @@ def tipp_daten():
     return {"von": von, "bis": bis, "tage": anzahl, "variabel": variabel, "posten": posten, "kategorien": t["kategorien"]}
 
 
-def tipp_eingabe(d):
+def tipp_eingabe(d, frei=ALLES):
     n = d["tage"]
     gesamt, var = sum(k["summe"] for k in d["kategorien"] if k["summe"] > 0), sum(d["variabel"].values())
     teile = [f"Zeitraum {d['von']} bis {d['bis']} ({n} Tage). Kosten pro Tag: {gesamt / n / 100:.2f} EUR, davon variabel "
@@ -791,10 +841,10 @@ def tipp_eingabe(d):
         for betrag, datum, name in sorted(d["posten"][k], reverse=True)[:6]:
             teile.append(f"- {k} | {datum} | {name} | {betrag / 100:.2f}")
     teile.append("Regeln für Berichte (daraus gilt hier, was kein Sparpotenzial ist und wie du schreibst; Aufbau und Themen nicht):\n"
-                 + anweisung())
-    teile += rueckmeldung_zeilen()
+                 + anweisung(frei=frei))
+    teile += rueckmeldung_zeilen(frei)
     gut, schlecht = [], []
-    for datum, je in sorted(json_laden(TIPP_RUECKMELDUNG, {}).items())[-12:]:
+    for datum, je in sorted(json_laden(TIPP_RUECKMELDUNG, {}).items())[-12:] if "person" in frei else []:
         for kategorie, wert in je.items():
             (gut if wert > 0 else schlecht).append(f"{kategorie} ({datum})")
     if gut:
@@ -802,7 +852,7 @@ def tipp_eingabe(d):
     if schlecht:
         teile.append("Schritte früherer Tagestipps, die nicht passten (nicht wiederholen): " + "; ".join(schlecht))
     alt = json_laden(TIPP, {}).get("text")
-    if alt:
+    if alt and "berichte" in frei:
         teile.append(f"Dein letzter Tipp (nicht wörtlich wiederholen): {alt}")
     return "\n".join(teile)
 
@@ -849,10 +899,11 @@ def tipp_erstellen():
     d = tipp_daten()
     if not d:
         return False
-    system, daten = TIPP_ANWEISUNG + "\n\n" + TIPP_FORMAT, tipp_eingabe(d)
-    neu = _tipp_lesen(frage(system, daten, max_tokens=_platz(system, daten, hoechstens=4000), denken=True, timeout=6 * 3600), d)
+    plan = _plan("tipp")
+    system, daten = TIPP_ANWEISUNG + "\n\n" + TIPP_FORMAT, tipp_eingabe(d, plan.frei)
+    neu = _tipp_lesen(frage(system, daten, max_tokens=_platz(system, daten, hoechstens=4000), denken=True, timeout=6 * 3600, plan=plan), d)
     jahr, woche, _ = date.today().isocalendar()
-    json_speichern(TIPP, {**neu, "von": d["von"], "bis": d["bis"], "tage": d["tage"], "woche": f"{jahr}-W{woche:02d}",
+    json_speichern(TIPP, {**neu, **({"schreiber": plan.name} if plan.name else {}), "von": d["von"], "bis": d["bis"], "tage": d["tage"], "woche": f"{jahr}-W{woche:02d}",
                           "erstellt": time.strftime("%Y-%m-%d %H:%M")})
     return True
 
@@ -893,10 +944,10 @@ def tipp_bewerten(erstellt, kategorie, wert):
 
 def tipp_stand():
     """Fürs Panel; ohne KI oder ohne Tipp leer."""
-    t = json_laden(TIPP, {}) if an() else {}
+    t = json_laden(TIPP, {}) if (an("tipp") or ki_anbieter.eingestellt()) and ki_anbieter.zeigen("tipp") else {}
     if not t.get("schritte"):
         return {"tipp": None}
-    return {"tipp": t, "laeuft": laeuft(), "bewertungen": json_laden(TIPP_RUECKMELDUNG, {}).get(t["erstellt"], {})}
+    return {"tipp": t, "laeuft": laeuft(), **({} if an("tipp") else {"fest": True}), "bewertungen": json_laden(TIPP_RUECKMELDUNG, {}).get(t["erstellt"], {})}
 
 
 # Immer nur ein Bericht gleichzeitig (der Server hat wenig RAM): Schleife und Knopf im Reiter Analyse teilen sich das.
@@ -909,10 +960,12 @@ def laeuft():
 
 def auftrag(ziel):
     """Von Hand: Monatsbericht für ziel (JJJJ-MM) und danach das Gesamtfazit, oder ziel == "gesamt" nur das Gesamtfazit."""
-    if not an():
-        raise BuchFehler("Ohne lokale KI geht das nicht")
-    if ziel not in ("gesamt", "tipp") and not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", str(ziel)):
+    if ziel not in ("gesamt", "tipp", "depot") and not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", str(ziel)):
         raise BuchFehler("Monat (JJJJ-MM) oder gesamt angeben")
+    funktion = ziel if ziel in ("gesamt", "tipp", "depot") else "bericht"
+    if not an(funktion):
+        raise BuchFehler(f"{ki_anbieter.FUNKTIONEN[funktion]}: {ki_anbieter.grund(funktion)}" if ki_anbieter.eingestellt()
+                         else "Ohne lokale KI geht das nicht")
     if not buch.vorhanden():
         raise BuchFehler("Noch kein Buch")
     if not _auftrag.acquire(blocking=False):
@@ -923,11 +976,17 @@ def auftrag(ziel):
             if ziel == "tipp":
                 tipp_lauf()
                 return
+            if ziel == "depot":
+                zustand["bericht"] = "Depot-Update läuft"
+                depot_update_erstellen()
+                zustand["bericht"] = ""
+                return
             if ziel != "gesamt":
                 zustand["bericht"] = f"Monatsbericht {ziel} läuft"
                 bericht_erstellen(ziel)
-            zustand["bericht"] = "Gesamtfazit läuft"
-            gesamt_erstellen()
+            if ziel == "gesamt" or ki_anbieter.von_selbst("gesamt"):
+                zustand["bericht"] = "Gesamtfazit läuft"
+                gesamt_erstellen()
             zustand["bericht"] = ""
             print(f"Bericht von Hand fertig ({ziel})")
         except (OSError, BuchFehler) as ex:
@@ -953,29 +1012,44 @@ def bericht_faellig(jetzt):
     return monat
 
 
+def gesamt_faellig(jetzt):
+    """Nur wenn die App den Monatsbericht nicht selbst schreibt: das Gesamtfazit einmal im Monat (bis zum 7.)."""
+    if ki_anbieter.von_selbst("bericht") or not ki_anbieter.von_selbst("gesamt") or jetzt.day > 7:
+        return False
+    if json_laden(GESAMT, {}).get("erstellt", "")[:7] == jetzt.strftime("%Y-%m"):
+        return False
+    return time.time() - json_laden(ZUSTAND, {}).get("gesamt_versuch", 0) > 6 * 3600
+
+
 def monatliches():
-    if any(not v.get("eingearbeitet") for v in reaktionen().values()):
+    if ki_anbieter.von_selbst("verbessern") and any(not v.get("eingearbeitet") for v in reaktionen().values()):
         zustand["bericht"] = "Lokale KI verbessert ihre Anweisung"
         anweisung_verbessern()
         zustand["bericht"] = ""
-    monat = bericht_faellig(datetime.now())
+    monat = bericht_faellig(datetime.now()) if ki_anbieter.von_selbst("bericht") else None
     if monat and buch.vorhanden():
         json_speichern(ZUSTAND, {**json_laden(ZUSTAND, {}), "bericht_versuch": {"monat": monat, "zeit": time.time()}})
         zustand["bericht"] = f"Monatsbericht {monat} läuft"
         bericht_erstellen(monat)
         print(f"Lokaler Monatsbericht {monat} fertig")
+        if ki_anbieter.von_selbst("gesamt"):
+            zustand["bericht"] = "Gesamtfazit läuft"
+            gesamt_erstellen()
+            print("Gesamtfazit fertig")
+        zustand["bericht"] = ""
+        json_speichern(ZUSTAND, {**json_laden(ZUSTAND, {}), "tipp_offen": True})
+    elif gesamt_faellig(datetime.now()) and buch.vorhanden():
+        json_speichern(ZUSTAND, {**json_laden(ZUSTAND, {}), "gesamt_versuch": time.time()})
         zustand["bericht"] = "Gesamtfazit läuft"
         gesamt_erstellen()
         zustand["bericht"] = ""
-        print("Gesamtfazit fertig")
-        json_speichern(ZUSTAND, {**json_laden(ZUSTAND, {}), "tipp_offen": True})
-    if depot_update_faellig(datetime.now()) and buch.vorhanden():
+    if ki_anbieter.von_selbst("depot") and depot_update_faellig(datetime.now()) and buch.vorhanden():
         json_speichern(ZUSTAND, {**json_laden(ZUSTAND, {}), "depot_versuch": time.time()})
         zustand["bericht"] = "Depot-Update läuft"
         if depot_update_erstellen():
             print("Depot-Update fertig")
         zustand["bericht"] = ""
-    if tipp_faellig(datetime.now()) and buch.vorhanden():
+    if ki_anbieter.von_selbst("tipp") and tipp_faellig(datetime.now()) and buch.vorhanden():
         tipp_lauf()
 
 
@@ -989,6 +1063,8 @@ def schleife():
                     monatliches()
                 finally:
                     _auftrag.release()
+        except buch.Gesperrt:
+            pass  # Desktop-Programm gesperrt: nichts lesen, nichts senden
         except (OSError, BuchFehler) as ex:
             zustand["bericht"] = f"Monatsbericht: {ex}"
             print(f"KI (Bericht): {ex}")
@@ -1030,6 +1106,7 @@ def reagieren(kennung, wert, text):
 
 def anweisung_verbessern():
     """Arbeitet offene Reaktionen in die Anweisungen ein (je eine Anfrage für Monatsbericht und Gesamtfazit)."""
+    plan = _plan("verbessern")
     offen = {k: v for k, v in reaktionen().items() if not v.get("eingearbeitet")}
     for name in ("bericht", "gesamt"):
         teil = {k: v for k, v in offen.items() if (k == "gesamt") == (name == "gesamt")}
@@ -1040,7 +1117,7 @@ def anweisung_verbessern():
         system = VERBESSERN.format(titel=ANWEISUNGEN[name][0])
         nutzer = f"Bisherige Anweisung:\n{anweisung(name)}\n\nRückmeldungen des Nutzers:\n{rueck}"
         try:
-            roh = _json(frage(system, nutzer, max_tokens=_platz(system, nutzer, hoechstens=6000), denken=True, timeout=4 * 3600))
+            roh = _json(frage(system, nutzer, max_tokens=_platz(system, nutzer, hoechstens=6000), denken=True, timeout=4 * 3600, plan=plan))
             neu, aenderung = str(roh.get("anweisung") or "").strip(), str(roh.get("aenderung") or "").strip()[:400]
         except (ValueError, AttributeError):
             raise OSError("KI: verbesserte Anweisung nicht lesbar")
@@ -1056,8 +1133,8 @@ def anweisung_verbessern():
         print(f"Anweisung {name} nach Rückmeldung verbessert")
 
 
-def verbessern_anstossen():
-    if not an():
+def verbessern_anstossen(von_hand=False):
+    if not an("verbessern") or not (von_hand or ki_anbieter.von_selbst("verbessern")):
         return
 
     def lauf():
@@ -1075,5 +1152,23 @@ def verbessern_anstossen():
     threading.Thread(target=lauf, daemon=True).start()
 
 
+def starten(funktion):
+    """Knopf in Einstellungen → KI: eine Aufgabe jetzt machen."""
+    if funktion not in ki_anbieter.FUNKTIONEN:
+        raise BuchFehler("Unbekannte Aufgabe")
+    if not an(funktion):
+        raise BuchFehler(f"{ki_anbieter.FUNKTIONEN[funktion]}: {ki_anbieter.grund(funktion) or 'keine KI vorhanden'}")
+    if funktion == "bank":
+        bank_anstossen(von_hand=True)
+    elif funktion == "verbessern":
+        if laeuft():
+            raise BuchFehler("Die KI ist gerade beschäftigt")
+        verbessern_anstossen(von_hand=True)
+    else:
+        auftrag(_vormonat(date.today()) if funktion == "bericht" else funktion)
+
+
 def status():
+    if ki_anbieter.einstellungen()["ausgeblendet"]:
+        return ""
     return " · ".join(t for t in (zustand["bank"], zustand["bericht"]) if t)
