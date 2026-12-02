@@ -50,7 +50,8 @@ abgelehnt, weil sie zweideutig sind.
 
 Alle Daten mit AES-256-GCM, der Schlüssel liegt im Schlüsselbund und wird mit Touch ID oder Mac-Passwort freigegeben. Ohne
 Bestätigung hilft nur der Wiederherstellungsschlüssel; geht beides verloren, sind die Daten verloren. Solange gesperrt ist,
-kommt auch Claude an nichts. Add-on, Windows und Linux sind unverschlüsselt. Einzelheiten in `desktop/tresor.py`.
+kommt auch Claude an nichts. Ohne Maus oder Tastatur sperrt das Panel nach 10 Minuten. Der Server sperrt selbst nach
+15 Minuten (er prüft alle 5 Sekunden), z. B. wenn das Fenster im Hintergrund angehalten wurde. Add-on, Windows und Linux sind unverschlüsselt. Einzelheiten in `desktop/tresor.py`.
 
 ## Darstellung
 

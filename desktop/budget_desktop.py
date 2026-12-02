@@ -55,13 +55,23 @@ LEERLAUF = 300  # Sekunden ohne Anfrage, nach denen das Programm im Browser-Betr
 PANEL = (Path(sys._MEIPASS) / "desktop-panel" if getattr(sys, "frozen", False) else Path(__file__).resolve().parent) / "panel.html"
 INSTANZ = buch.DATA / "instanz.json"
 SPERRE_NACH = 15 * 60  # Sekunden ohne Bedienung, nach denen der Server von sich aus sperrt (das Panel nach 10 Minuten)
-BEDIENT = "X-Budget-Bedient"  # schickt das Panel mit, wenn gerade jemand Maus oder Tastatur benutzt hat
+BEDIENT = "X-Budget-Bedient"  # schickt das Panel mit: Sekunden seit der letzten Eingabe mit Maus oder Tastatur
 _bedient = (time.monotonic(), time.time())
 
 
-def bedienung():
+def bedienung(vor=0.0):
+    """Letzte Eingabe war vor so vielen Sekunden; eine ältere Meldung verkürzt nichts."""
     global _bedient
-    _bedient = (time.monotonic(), time.time())
+    vor = max(0.0, vor)
+    _bedient = (max(_bedient[0], time.monotonic() - vor), max(_bedient[1], time.time() - vor))
+
+
+def gemeldete_ruhe(kopf):
+    try:
+        wert = float(kopf)
+    except (TypeError, ValueError):
+        return None
+    return wert if 0 <= wert < float("inf") else None
 
 
 def abgelaufen():
@@ -169,8 +179,9 @@ class DesktopHandler(budget.Handler):
                 DesktopHandler.zuletzt = time.monotonic()
             sperren_wenn_abgelaufen()
             # Nur was das Panel ausdrücklich als Bedienung meldet, zählt (nicht Claude, nicht das Neuladen im Hintergrund).
-            if self.headers.get(BEDIENT) and not tresor.gesperrt():
-                bedienung()
+            ruhe = gemeldete_ruhe(self.headers.get(BEDIENT))
+            if ruhe is not None and not tresor.gesperrt():
+                bedienung(ruhe)
             return True
         self.fehler(403, "Bitte Budget neu öffnen")
         return False
@@ -312,10 +323,10 @@ TRESOR_KARTE = """
 
 TRESOR_SKRIPT = """<script>
 let trStatus = null, trRuhe = Date.now();
-// Anfragen kurz nach einer Eingabe als Bedienung kennzeichnen; das Neuladen im Hintergrund bleibt ohne Kennzeichen.
+// Jede Anfrage meldet, wie lange die letzte Eingabe her ist; das Neuladen im Hintergrund verlängert die Frist so nicht.
 const trFetch = window.fetch.bind(window);
-window.fetch = (ziel, opt = {}) => Date.now() - trRuhe > 60000 ? trFetch(ziel, opt)
-  : trFetch(ziel, { ...opt, headers: { ...(opt.headers || {}), "X-Budget-Bedient": "1" } });
+window.fetch = (ziel, opt = {}) =>
+  trFetch(ziel, { ...opt, headers: { ...(opt.headers || {}), "X-Budget-Bedient": String(Math.max(0, Date.now() - trRuhe) / 1000) } });
 const trPost = async (pfad, body = {}) => {
   const r = await fetch(pfad, json("POST", body));
   const d = await r.json().catch(() => ({}));

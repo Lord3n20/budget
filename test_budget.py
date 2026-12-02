@@ -5,6 +5,7 @@ Aufruf: python3 test_budget.py
 import gzip
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -370,15 +371,15 @@ class Schnittstelle(Basis):
             self.assertFalse(self.rufe("ausgabe_vorschlagen", **self.bon(**mehr))[0]["ok"], mehr)
 
     def test_keine_saldo_oder_einnahmedaten_nach_aussen(self):
-        buch.buchen("einnahme", "2026-11-01", "GEHEIMEINGANG", GIRO, [{"konto": EINK, "betrag": 85577, "memo": "GEHEIMMEMO"}])
+        buch.buchen("einnahme", "2026-11-01", "GEHEIMEINGANG", GIRO, [{"konto": EINK, "betrag": 64377, "memo": "GEHEIMMEMO"}])
         buch.buchen("umbuchung", "2026-11-01", "GEHEIMSPARPLAN", GIRO, [{"konto": DEPOT, "betrag": 5011}])
         buch.buchen("ausgabe", "2026-11-02", "Erlaubt", GIRO, [{"konto": LEB, "betrag": 300}])
         buch.json_speichern(ausgaben.WIEDERKEHREND, [
-            {"id": "x", "art": "einnahme", "name": "GEHEIMDAUER", "betrag": 85599, "konto": GIRO, "gegenkonto": EINK, "tag": 1, "alle_monate": 1, "naechste": "2030-01-01", "ende": "", "aktiv": True},
+            {"id": "x", "art": "einnahme", "name": "GEHEIMDAUER", "betrag": 64399, "konto": GIRO, "gegenkonto": EINK, "tag": 1, "alle_monate": 1, "naechste": "2030-01-01", "ende": "", "aktiv": True},
             {"id": "y", "art": "ausgabe", "name": "Abo", "betrag": 1700, "konto": GIRO, "gegenkonto": LEB, "tag": 1, "alle_monate": 1, "naechste": "2030-01-01", "ende": "", "aktiv": True}])
         k = self.rufe("kategorien_und_zahlkonten")[0]
         self.assertEqual(k["einnahmekategorien"], ["Einnahmen:GEHEIMEINKOMMEN"])
-        for geheim in ("9876", "1234", "1111", "855", "50.11", "saldo", "vermoegen", "GEHEIMDEPOT"):
+        for geheim in ("9876", "1234", "1111", "643", "50.11", "saldo", "vermoegen", "GEHEIMDEPOT"):
             self.assertNotIn(geheim, json.dumps(k), geheim)
         gesamt = ""
         for name, a in (("ausgaben_lesen", {}), ("monatsauswertung", {"monat": "2026-11"}),
@@ -386,7 +387,9 @@ class Schnittstelle(Basis):
             gesamt += self.rufe(name, **a)[1]
         self.assertIn("Erlaubt", gesamt)
         self.assertIn("Abo", gesamt)
-        for geheim in ("GEHEIM", "9876", "1234", "1111", "855", "50.11", "saldo", "vermoegen"):
+        # Zufällige Nummern ausblenden, in denen die gesuchten Ziffern sonst gelegentlich vorkommen.
+        gesamt = re.sub(r'"v?[0-9a-f]{16,32}"', '"…"', gesamt)
+        for geheim in ("GEHEIM", "9876", "1234", "1111", "643", "50.11", "saldo", "vermoegen"):
             self.assertNotIn(geheim, gesamt, geheim)
         # Auch Einnahmen und Umbuchungen lassen sich nicht stornieren.
         _, buchungen = buch.lesen()
@@ -1422,7 +1425,7 @@ class Verschluesselung(Basis):
 
         def holen(pfad, bedient=False, daten=None):
             req = urllib.request.Request(url + pfad, data=None if daten is None else json.dumps(daten).encode(),
-                                         headers={"Cookie": "budget_sitzung=" + "t" * 40, **({d.BEDIENT: "1"} if bedient else {})})
+                                         headers={"Cookie": "budget_sitzung=" + "t" * 40, **({} if bedient is False else {d.BEDIENT: str(bedient)})})
             try:
                 with urllib.request.urlopen(req) as r:
                     return r.status, json.loads(r.read())
@@ -1446,7 +1449,7 @@ class Verschluesselung(Basis):
         for pfad in ("/api/stand", "/api/puls", "/api/status"):
             self.assertEqual(holen(pfad)[0], 200)
         self.assertEqual(d._bedient, vorher)
-        self.assertEqual(holen("/api/puls", bedient=True)[0], 200)
+        self.assertEqual(holen("/api/puls", bedient=0)[0], 200)
         self.assertNotEqual(d._bedient, vorher)
         # Nach Ablauf sperrt die Wache ganz ohne Anfrage; jede der zwei Uhren reicht (Ruhezustand).
         for uhr in (0, 1):
@@ -1456,15 +1459,63 @@ class Verschluesselung(Basis):
             self.assertTrue(tresor.gesperrt())
             tresor.entsperren_mit(k, buch.DATA)
 
+    def test_gemeldete_ruhe_verlaengert_nur_bis_zur_eingabe(self):
+        d, k, holen = self.gesperrt_vorbereiten()
+        # Letzte Eingabe vor 50 s: die Frist läuft ab dieser Eingabe, nicht ab der Anfrage.
+        self.vorspulen(d, 300)
+        holen("/api/stand", bedient=50)
+        self.assertAlmostEqual(time.monotonic() - d._bedient[0], 50, delta=5)
+        self.assertAlmostEqual(time.time() - d._bedient[1], 50, delta=5)
+        stand = d._bedient
+        for wert in (500, -5, "nan", "inf", "x"):  # älter oder Unsinn: ändert nichts
+            holen("/api/stand", bedient=wert)
+            self.assertEqual(d._bedient, stand, wert)
+
+    def test_echter_dienst_mit_verschluesseltem_ordner(self):
+        """Der Claude-Dienst als eigener Prozess: zwei Aufrufe, danach claude.json und Daten heil."""
+        import subprocess
+        import claude_mcp
+        d, k, holen = self.gesperrt_vorbereiten()
+        buch.buchen("ausgabe", "2026-11-03", "Laden", GIRO, [{"konto": LEB, "betrag": 1234}])
+        budget.json_speichern(claude_mcp.ANMELDUNG, {"schluessel": "s", "seit": "2026-11-01 10:00"})
+        tresor.alles_verschluesseln(buch.DATA)
+        ordner = tempfile.TemporaryDirectory()
+        self.addCleanup(ordner.cleanup)
+        datei = Path(ordner.name) / "schluessel"
+        datei.write_text(tresor.als_text(k))
+        code = ("import sys; sys.argv = ['b', '--mcp', '--schluessel', 's']; sys.path.insert(0, %r)\n"
+                "import budget_desktop as b; sys.platform = 'darwin'; b.main()" % str(Path(__file__).with_name("desktop")))
+        eingabe = "".join(json.dumps({"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {
+            "name": "monatsauswertung", "arguments": {"monat": "2026-11"}}}) + "\n" for i in (1, 2))
+        umgebung = {**os.environ, "BUDGET_DATA": str(TMP), "BUDGET_SCHLUESSEL_DATEI": str(datei)}
+        umgebung.pop("BUDGET_TRESOR", None)
+
+        def dienst():
+            r = subprocess.run([sys.executable, "-B", "-c", code], input=eingabe.encode(), capture_output=True, timeout=60, env=umgebung)
+            return [json.loads(z)["result"] for z in r.stdout.decode().splitlines()], r.stderr.decode()
+        antworten, fehler = dienst()
+        self.assertEqual([a["isError"] for a in antworten], [False, False], fehler)
+        self.assertIn("12.34", antworten[1]["content"][0]["text"])
+        a = json.loads(claude_mcp.ANMELDUNG.read_text())  # bleibt Klartext, Schlüssel und Datum erhalten
+        self.assertEqual((a["schluessel"], a["seit"]), ("s", "2026-11-01 10:00"))
+        self.assertTrue(a["zuletzt"])
+        self.assertTrue(tresor.verschluesselt(buch.BUCH.read_bytes()))
+        # Nach Ablauf der Frist: nur der Hinweis, nichts verändert.
+        self.vorspulen(d, d.SPERRE_NACH + 1)
+        antworten, fehler = dienst()
+        self.assertEqual([a["isError"] for a in antworten], [True, True], fehler)
+        self.assertIn("gesperrt", antworten[0]["content"][0]["text"])
+        self.assertEqual(json.loads(claude_mcp.ANMELDUNG.read_text()), a)
+
     def test_claude_und_bedienung_nach_ablauf(self):
         d, k, holen = self.gesperrt_vorbereiten()
         self.vorspulen(d, d.SPERRE_NACH + 1)
         self.assertIn("gesperrt", d.mcp_vorab())  # fragt /api/tresor, das sperrt selbst
         self.assertTrue(tresor.gesperrt())
         # Auch eine Bedienung nach Ablauf öffnet nichts.
-        self.assertEqual(holen("/api/stand", bedient=True)[0], 423)
+        self.assertEqual(holen("/api/stand", bedient=0)[0], 423)
         tresor.entsperren_mit(k, buch.DATA)
-        self.assertEqual(holen("/api/stand", bedient=True)[0], 423)
+        self.assertEqual(holen("/api/stand", bedient=0)[0], 423)
         # Entsperren beginnt die Zeit neu.
         alt = tresor.schluesselbund_schreiben
         tresor.schluesselbund_schreiben = lambda s: None
