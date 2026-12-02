@@ -45,7 +45,7 @@ jobs:
         run: |
           pyinstaller --noconfirm --windowed --name Budget --icon desktop/icon.png \
             --osx-bundle-identifier io.github.lord3n20.budget \
-            --add-data panel.html:. --add-data desktop/version.json:. --paths . desktop/budget_desktop.py
+            --add-data desktop/panel.html:desktop-panel --add-data desktop/version.json:. --paths . desktop/budget_desktop.py
           /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" dist/Budget.app/Contents/Info.plist
           # Nach der Plist-Änderung neu (ad hoc) signieren, sonst gilt die App als beschädigt.
           codesign --force --deep --sign - dist/Budget.app && codesign --verify --deep --strict dist/Budget.app
@@ -61,13 +61,13 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           pyinstaller --noconfirm --onefile --windowed --name Budget --icon desktop/icon.png \
-            --add-data panel.html:. --add-data desktop/version.json:. --paths . desktop/budget_desktop.py
+            --add-data desktop/panel.html:desktop-panel --add-data desktop/version.json:. --paths . desktop/budget_desktop.py
           mv dist/Budget.exe "Budget-$VERSION-windows.exe"
 
       - name: Linux (AppImage)
         if: runner.os == 'Linux'
         run: |
-          pyinstaller --noconfirm --name budget --add-data panel.html:. --add-data desktop/version.json:. --paths . desktop/budget_desktop.py
+          pyinstaller --noconfirm --name budget --add-data desktop/panel.html:desktop-panel --add-data desktop/version.json:. --paths . desktop/budget_desktop.py
           mkdir -p AppDir/usr/bin && cp -R dist/budget/. AppDir/usr/bin/
           printf '#!/bin/sh\nexec "$APPDIR/usr/bin/budget" "$@"\n' > AppDir/AppRun && chmod +x AppDir/AppRun
           printf '[Desktop Entry]\nType=Application\nName=Budget\nComment=Haushaltsbuch\nExec=budget\nIcon=budget\nCategories=Office;Finance;\nTerminal=false\n' > AppDir/budget.desktop

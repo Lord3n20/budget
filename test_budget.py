@@ -22,6 +22,8 @@ from pathlib import Path
 TMP = Path(tempfile.mkdtemp())
 os.environ["BUDGET_DATA"] = str(TMP)
 
+sys.path.insert(0, str(Path(__file__).with_name("desktop")))
+
 import buch  # noqa: E402
 import budget  # noqa: E402
 import depot  # noqa: E402
@@ -77,8 +79,23 @@ def anfrage(url, daten=None, methode=None):
             return ex.code, ex.read().decode()
 
 
+def modus(desktop):
+    """Add-on (aus) oder Desktop-Programm (an); das Importieren von budget_desktop schaltet es sonst für alle Tests an."""
+    budget.DESKTOP = depot.FLACHES_DEPOT = desktop
+    if desktop:
+        tresor.einhaengen()
+    else:
+        buch.datei_lesen, buch.datei_schreiben = DATEI_LESEN, DATEI_SCHREIBEN
+
+
+DATEI_LESEN, DATEI_SCHREIBEN = buch.datei_lesen, buch.datei_schreiben
+
+
 class Basis(unittest.TestCase):
+    desktop = False
+
     def setUp(self):
+        modus(self.desktop)
         for f in TMP.iterdir():
             shutil.rmtree(f) if f.is_dir() else f.unlink()
         buch.importieren(testbuch().encode())
@@ -103,6 +120,43 @@ class Buchhaltung(Basis):
         salden = {k["pfad"]: k["saldo"] for k in budget.stand()["konten"]}
         self.assertEqual(salden["Aktiva:Girokonto"], 987654 + 80000 - 5000)
         self.assertEqual(salden["Aktiva:Depot:GEHEIMDEPOT"], 123456 + 5000)
+
+    def test_falsche_konten_abgelehnt(self):
+        for art, k, p in (("ausgabe", GIRO, EINK), ("einnahme", GIRO, LEB), ("ausgabe", GIRO, AUSG), ("umbuchung", GIRO, GIRO)):
+            with self.assertRaises(buch.BuchFehler):
+                buch.buchen(art, "2026-11-01", "x", k, [{"konto": p, "betrag": 100}])
+
+    def test_aendern_und_loeschen(self):
+        kid = buch.buchen("ausgabe", "2026-11-03", "alt", GIRO, [{"konto": LEB, "betrag": 100}])
+        neu = buch.buchen("ausgabe", "2026-11-03", "neu", GIRO, [{"konto": LEB, "betrag": 200}], ersetzt=kid)
+        _, b = buch.lesen()
+        self.assertEqual([x["beschreibung"] for x in b if x["id"] != "a" * 32], ["neu"])
+        buch.loeschen(neu)
+        self.assertIn('cd:type="transaction">1<', buch.BUCH.read_text())
+        self.assertTrue(list(buch.VERSIONEN.iterdir()))
+
+    def test_import_gepackt_und_kaputt(self):
+        self.assertEqual(buch.importieren(gzip.compress(testbuch().encode()))[1], 1)
+        with self.assertRaises(buch.BuchFehler):
+            buch.importieren(testbuch().replace("-1111110/100", "-1/100").encode())
+
+    def test_betraege(self):
+        self.assertEqual(buch.cent("12,50"), 1250)
+        self.assertEqual(buch.cent("1.234,50"), 123450)
+        self.assertEqual(buch.cent(12.5), 1250)
+        for falsch in ("1,234", "abc", "NaN"):
+            with self.assertRaises(buch.BuchFehler):
+                buch.cent(falsch)
+
+    def test_zeitumstellung(self):
+        self.assertTrue(buch.zeitstempel(date(2026, 10, 24)).endswith("+0200"))
+        self.assertTrue(buch.zeitstempel(date(2026, 10, 25)).endswith("+0100"))
+        self.assertEqual(buch.lokales_datum("2026-10-06 22:30:00 +0000"), date(2026, 10, 7))
+
+
+class DesktopAuswertung(Basis):
+    """Tage, Jahr, Budgets und Darstellung: nur im Desktop-Programm."""
+    desktop = True
 
     def test_jahresuebersicht_je_monat(self):
         buch.buchen("einnahme", "2026-10-30", "Unterstützung", GIRO, [{"konto": EINK, "betrag": 80000}])
@@ -158,37 +212,54 @@ class Buchhaltung(Basis):
         k = {x["pfad"]: x for x in budget.monat("2026-11")["kategorien"]}
         self.assertEqual(k["Ausgaben:Lebensmittel"]["budget"], 30000)
 
-    def test_falsche_konten_abgelehnt(self):
-        for art, k, p in (("ausgabe", GIRO, EINK), ("einnahme", GIRO, LEB), ("ausgabe", GIRO, AUSG), ("umbuchung", GIRO, GIRO)):
-            with self.assertRaises(buch.BuchFehler):
-                buch.buchen(art, "2026-11-01", "x", k, [{"konto": p, "betrag": 100}])
+    def test_reiter_und_modus(self):
+        url = starten(budget.Handler)
+        e = f"{url}/api/einstellungen"
+        self.assertEqual(anfrage(e, {"reiter_aus": ["depot", "analyse"]}, "PUT")[0], 200)
+        self.assertEqual(anfrage(e, {"reiter_aus": ["konten"]}, "PUT")[0], 400)
+        self.assertEqual(anfrage(e, {"modus": "grau"}, "PUT")[0], 400)
+        self.assertIn('data-modus="dunkel"', budget.mit_design('<html lang="de">'))
+        self.assertEqual(anfrage(e, {"modus": "hell"}, "PUT")[0], 200)
+        self.assertIn('data-modus="hell"', budget.mit_design('<html lang="de">'))
+        self.assertEqual(json.loads(anfrage(e)[1])["reiter_aus"], ["analyse", "depot"])
 
-    def test_aendern_und_loeschen(self):
-        kid = buch.buchen("ausgabe", "2026-11-03", "alt", GIRO, [{"konto": LEB, "betrag": 100}])
-        neu = buch.buchen("ausgabe", "2026-11-03", "neu", GIRO, [{"konto": LEB, "betrag": 200}], ersetzt=kid)
-        _, b = buch.lesen()
-        self.assertEqual([x["beschreibung"] for x in b if x["id"] != "a" * 32], ["neu"])
-        buch.loeschen(neu)
-        self.assertIn('cd:type="transaction">1<', buch.BUCH.read_text())
-        self.assertTrue(list(buch.VERSIONEN.iterdir()))
 
-    def test_import_gepackt_und_kaputt(self):
-        self.assertEqual(buch.importieren(gzip.compress(testbuch().encode()))[1], 1)
-        with self.assertRaises(buch.BuchFehler):
-            buch.importieren(testbuch().replace("-1111110/100", "-1/100").encode())
+class AddonWieBisher(Basis):
+    """Ohne Desktop-Programm: Panel, Antworten und Auswertung ohne die Desktop-Teile."""
 
-    def test_betraege(self):
-        self.assertEqual(buch.cent("12,50"), 1250)
-        self.assertEqual(buch.cent("1.234,50"), 123450)
-        self.assertEqual(buch.cent(12.5), 1250)
-        for falsch in ("1,234", "abc", "NaN"):
-            with self.assertRaises(buch.BuchFehler):
-                buch.cent(falsch)
+    def test_keine_desktop_teile(self):
+        buch.buchen("ausgabe", "2026-10-02", "Miete", GIRO, [{"konto": LEB, "betrag": 40000}])
+        # Auch wenn die Einstellungen schon Desktop-Werte enthalten, gelten sie hier nicht.
+        buch.json_speichern(budget.EINSTELLUNGEN, {"fix_kategorien": ["Ausgaben:Lebensmittel"], "budgets": {"Ausgaben:Lebensmittel": 1}})
+        url = starten(budget.Handler)
+        for pfad in ("tage", "jahr", "daten/zaehlen", "daten/export", "daten/loeschen?von=2026-01-01&bis=2026-12-31"):
+            self.assertEqual(anfrage(f"{url}/api/{pfad}")[0], 404, pfad)
+        for pfad in ("daten/loeschen", "daten/import", "daten/pruefen"):
+            self.assertEqual(anfrage(f"{url}/api/{pfad}", {})[0], 404, pfad)
+        self.assertEqual(len(buch.lesen()[1]), 2)
+        self.assertNotIn("datenstand", budget.stand())
+        self.assertNotIn("depot", budget.stand()["konten"][0])
+        m = budget.monat("2026-10")
+        self.assertNotIn("fix_kategorien", m)
+        self.assertNotIn("budget", m["kategorien"][0])
+        self.assertEqual((budget.bericht("2026-10")["fix"], budget.bericht("2026-10")["gross"]), (0, 40000))
+        self.assertEqual(budget.messmonate(*buch.lesen())[-1], date.today().strftime("%Y-%m"))
+        seite = anfrage(f"{url}/")[1]
+        self.assertNotIn("data-modus", seite)
+        self.assertNotIn('data-t="jahr"', seite)
+        konto = {"pfad": "Aktiva:Depot", "platzhalter": False, "typ": "ASSET"}
+        self.assertFalse(depot.ist_position(konto))
 
-    def test_zeitumstellung(self):
-        self.assertTrue(buch.zeitstempel(date(2026, 10, 24)).endswith("+0200"))
-        self.assertTrue(buch.zeitstempel(date(2026, 10, 25)).endswith("+0100"))
-        self.assertEqual(buch.lokales_datum("2026-10-06 22:30:00 +0000"), date(2026, 10, 7))
+    def test_startet_ohne_desktop_ordner(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as ziel:
+            for f in ("budget.py", "buch.py", "ausgaben.py", "bank.py", "depot.py", "lokal_ki.py", "panel.html"):
+                shutil.copy(Path(__file__).with_name(f), ziel)
+            code = ("import budget, sys; s = budget.stand(); "
+                    "assert not {'tresor', 'csvdaten'} & set(sys.modules); print(s['vermoegen'])")
+            r = subprocess.run([sys.executable, "-B", "-c", code], cwd=ziel, capture_output=True, text=True,
+                               env={**os.environ, "BUDGET_DATA": str(TMP)})
+            self.assertEqual(r.stdout.strip(), "1111110", r.stderr)
 
 
 class Wiederkehrend(Basis):
@@ -469,20 +540,11 @@ class Darstellung(Basis):
         self.assertEqual(anfrage(f"{self.url}/api/einstellungen", {"design": "bunt"}, "PUT")[0], 400)
         self.assertEqual(anfrage(f"{self.url}/api/einstellungen", {"farben": {"akzent": "red;x"}}, "PUT")[0], 400)
         self.assertEqual(anfrage(f"{self.url}/api/einstellungen", {"farben": {"fremd": "#000000"}}, "PUT")[0], 400)
-        # Ausgeblendete Reiter: nur die ausblendbaren, die Liste ersetzt die alte.
-        self.assertEqual(anfrage(f"{self.url}/api/einstellungen", {"reiter_aus": ["depot", "analyse"]}, "PUT")[0], 200)
-        self.assertEqual(anfrage(f"{self.url}/api/einstellungen", {"reiter_aus": ["konten"]}, "PUT")[0], 400)
         e = json.loads(anfrage(f"{self.url}/api/einstellungen")[1])
         self.assertEqual((e["design"], e["farben"], e["sparziel"]), ("standard", {"akzent": "#123456"}, 1000))
-        self.assertEqual(e["reiter_aus"], ["analyse", "depot"])
-        self.assertEqual(e["modus"], "dunkel")  # Vorgabe
+        self.assertNotIn("modus", e)
         seite = anfrage(f"{self.url}/")[1]
-        self.assertIn('data-design="standard" data-modus="dunkel" style="--c-akzent: #123456;"', seite)
-        # Hell/Dunkel: nur die zwei Werte, und die Seite kommt gleich im gewählten Modus.
-        self.assertEqual(anfrage(f"{self.url}/api/einstellungen", {"modus": "grau"}, "PUT")[0], 400)
-        self.assertEqual(anfrage(f"{self.url}/api/einstellungen", {"modus": "hell"}, "PUT")[0], 200)
-        self.assertIn('data-modus="hell"', anfrage(f"{self.url}/")[1])
-        self.assertEqual(json.loads(anfrage(f"{self.url}/api/einstellungen")[1])["farben"], {"akzent": "#123456"})
+        self.assertIn('data-design="standard" style="--c-akzent: #123456;"', seite)
         anfrage(f"{self.url}/api/einstellungen", {"sparziel": "", "sparziel_datum": ""}, "PUT")
         self.assertEqual(json.loads(anfrage(f"{self.url}/api/einstellungen")[1])["farben"], {"akzent": "#123456"})
         anfrage(f"{self.url}/api/einstellungen", {"farben": None}, "PUT")
@@ -1114,6 +1176,8 @@ class NeuesBuch(unittest.TestCase):
 
 
 class Desktop(Basis):
+    desktop = True
+
     def setUp(self):
         super().setUp()
         sys.path.insert(0, str(Path(__file__).with_name("desktop")))
@@ -1133,6 +1197,7 @@ class Desktop(Basis):
             panel = r.read().decode()
         self.assertIn("#bankReiter { display: none; }", panel)
         self.assertIn("Sie bleibt auf diesem Rechner.", panel)
+        self.assertIn('data-t="jahr"', panel)
         self.assertNotIn("Claude bekommt", panel)
         with opener.open(f"{self.url}/api/stand") as r:
             self.assertEqual(r.status, 200)
@@ -1142,6 +1207,8 @@ class Desktop(Basis):
 
 
 class ClaudeDesktop(Basis):
+    desktop = True
+
     def setUp(self):
         super().setUp()
         sys.path.insert(0, str(Path(__file__).with_name("desktop")))
@@ -1241,6 +1308,8 @@ except ImportError:
 
 @unittest.skipUnless(MIT_KRYPTO, "cryptography fehlt (nur das Desktop-Programm verschlüsselt)")
 class Verschluesselung(Basis):
+    desktop = True
+
     def tearDown(self):
         tresor.aktiv = False
         tresor.sperren()
@@ -1353,6 +1422,7 @@ class Verschluesselung(Basis):
 
 class CsvDaten(Basis):
     """Import/Export als CSV im GnuCash-Format, auf den Tag genau."""
+    desktop = True
 
     def setUp(self):
         super().setUp()

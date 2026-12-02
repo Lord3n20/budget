@@ -17,6 +17,9 @@ import sys
 import threading
 from pathlib import Path
 
+import buch as buch_modul
+from buch import Gesperrt
+
 MAGIC = b"BUDGETENC1\n"
 KLARTEXT = {"instanz.json", "claude.json", ".sperre"}
 DIENST = os.environ.get("BUDGET_SCHLUESSELBUND", "Budget")
@@ -27,13 +30,6 @@ TEST_ERLAUBT = not getattr(sys, "frozen", False)  # die Test-Umgebungsvariablen 
 aktiv = False
 _schluessel = None
 _lock = threading.Lock()
-
-
-class Gesperrt(PermissionError):
-    """Die Daten sind verschlüsselt und Budget ist gesperrt."""
-
-    def __init__(self, text="Budget ist gesperrt. Öffne Budget und entsperre es."):
-        super().__init__(text)
 
 
 def gesperrt():
@@ -227,6 +223,11 @@ def touch_id_moeglich():
 
 
 # ---------- Entsperren ----------
+
+def einhaengen():
+    """Buch und JSON-Dateien laufen ab jetzt über diesen Tresor (ohne `aktiv` bleibt alles Klartext)."""
+    buch_modul.datei_lesen, buch_modul.datei_schreiben = lesen, schreiben
+
 
 def entsperren_mit(schluessel, ordner):
     global _schluessel

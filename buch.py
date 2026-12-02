@@ -17,8 +17,6 @@ from fractions import Fraction
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-import tresor
-
 DATA = Path(os.environ.get("BUDGET_DATA", "/data"))
 BUCH = DATA / "haushaltsbuch.gnucash"
 VERSIONEN = DATA / "versionen"
@@ -152,20 +150,38 @@ def monat_plus(d, monate, tag_im_monat):
     return date(jahr, monat, min(tag_im_monat, ende))
 
 
+class Gesperrt(PermissionError):
+    """Die Daten sind verschlüsselt und Budget ist gesperrt (nur Desktop-Programm, siehe desktop/tresor.py)."""
+
+    def __init__(self, text="Budget ist gesperrt. Öffne Budget und entsperre es."):
+        super().__init__(text)
+
+
+# Jeder Zugriff auf Buch und JSON-Dateien; das Desktop-Programm setzt hier die Verschlüsselung ein.
+def datei_lesen(pfad):
+    return Path(pfad).read_bytes()
+
+
+def datei_schreiben(pfad, roh):
+    tmp = Path(pfad).with_suffix(".tmp")
+    tmp.write_bytes(roh)
+    os.replace(tmp, pfad)
+
+
 def json_laden(pfad, standard):
     try:
-        return json.loads(tresor.lesen(pfad).decode("utf-8"))
+        return json.loads(datei_lesen(pfad).decode("utf-8"))
     except FileNotFoundError:
         return standard
 
 
 def json_speichern(pfad, daten):
-    tresor.schreiben(pfad, json.dumps(daten, ensure_ascii=False, indent=1).encode("utf-8"))
+    datei_schreiben(pfad, json.dumps(daten, ensure_ascii=False, indent=1).encode("utf-8"))
 
 
 def buch_text():
     """Das Buch als Text (im Desktop-Programm entschlüsselt)."""
-    return tresor.lesen(BUCH).decode("utf-8")
+    return datei_lesen(BUCH).decode("utf-8")
 
 
 # ---------- Lesen ----------
@@ -237,10 +253,10 @@ def schreiben(neu):
     VERSIONEN.mkdir(parents=True, exist_ok=True)
     if vorhanden():
         stempel = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-        tresor.schreiben(VERSIONEN / f"haushaltsbuch-{stempel}.gnucash", tresor.lesen(BUCH))
+        datei_schreiben(VERSIONEN / f"haushaltsbuch-{stempel}.gnucash", datei_lesen(BUCH))
         for alt in sorted(VERSIONEN.glob("haushaltsbuch-*.gnucash"))[:-MAX_VERSIONEN]:
             alt.unlink(missing_ok=True)
-    tresor.schreiben(BUCH, neu.encode("utf-8"))
+    datei_schreiben(BUCH, neu.encode("utf-8"))
 
 
 def zaehler(text, art, plus):

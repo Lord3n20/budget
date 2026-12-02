@@ -16,7 +16,7 @@ erste Ausgabenkategorie mit „Gebühr“ im Namen (am liebsten „…Ordergebü
 
 ## Übersicht (Board)
 
-Übersicht und Berichte sind ein Reiter („Monat“): ab 1280 px Breite ein Board mit festen Zeilenhöhen, die Seite scrollt;
+Übersicht und Berichte sind ein Reiter: auf großen Bildschirmen (ab 1500 × 760) ein Board ohne Seiten-Scrollen,
 Karten scrollen bei Bedarf in sich; schmal stapelt sich alles. Bis 700 px Breite (Handy) ist alles dichter: Reiter
 umbrechend statt abgeschnitten, Kacheln zweispaltig, Kategorien mit Betrag und Ø in einer Zeile und dem Balken darunter. Oben Konten (mit Kachel „Depot“; alles im Depot zählt als erspart) und
 der Zeitraum („Gesamt“ oder ein Monat) mit Kacheln, darunter Geldfluss (Sankey), Kategorien gegen den Ø aller
@@ -28,7 +28,12 @@ Konto“, das Sparziel misst sich am Gesamtvermögen bzw. am ganzen „Übrig“
 haben Vorschläge eine Kategorie, ist der Teil dort gestreift markiert. Claude liefert
 nur ein kurzes Fazit und die Sparvorschläge, die Sparquote und der Vergleich mit den Einnahmen entstehen nur im Panel.
 
-## Tage, Jahr, Konten, Budgets (0.27.0)
+## Nur im Desktop-Programm (0.27.0)
+
+Die nächsten drei Abschnitte gelten nur dort. Das Add-on behält sein Panel (`panel.html`) und seine Auswertung; das
+Desktop-Programm hat ein eigenes Panel (`desktop/panel.html`) und schaltet mit `budget.DESKTOP` seine Auswertung ein.
+
+## Tage, Jahr, Konten, Budgets
 
 Reiter „Tage“ und „Jahr“ neben „Monat“, dazu „Konten“ (Kontostände und Vermögen am Monatsende). „Was dich ein Tag kostet“
 verteilt Fixkosten auf die Tage ihres Monats. Fix-Kategorien und Budgets je Kategorie stehen in den Einstellungen; ohne
@@ -45,7 +50,7 @@ abgelehnt, weil sie zweideutig sind.
 
 Alle Daten mit AES-256-GCM, der Schlüssel liegt im Schlüsselbund und wird mit Touch ID oder Mac-Passwort freigegeben. Ohne
 Bestätigung hilft nur der Wiederherstellungsschlüssel; geht beides verloren, sind die Daten verloren. Solange gesperrt ist,
-kommt auch Claude an nichts. Add-on, Windows und Linux sind unverschlüsselt. Einzelheiten in `tresor.py`.
+kommt auch Claude an nichts. Add-on, Windows und Linux sind unverschlüsselt. Einzelheiten in `desktop/tresor.py`.
 
 ## Darstellung
 

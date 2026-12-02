@@ -17,15 +17,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import buch
-import csvdaten
 import ausgaben
 import bank
 import depot
 import lokal_ki
-import tresor
 from buch import BuchFehler, DATA, cent, json_laden, json_speichern, lock
 
 PANEL = Path(__file__).with_name("panel.html")
+# Das Desktop-Programm schaltet seine Ansicht und Auswertung ein (Tage, Jahr, Budgets, Fixkosten, Datenstand, CSV).
+# Im Add-on bleibt es aus: dort gelten Panel, Antworten und Durchschnitte ohne diese Teile.
+DESKTOP = False
 DESIGNS = ("custom", "standard")
 MODI = ("dunkel", "hell")  # Hell/Dunkel für die Darstellung „Standard“; Vorgabe dunkel
 DESIGN_STANDARD = "custom"  # Darstellung ohne gespeicherte Wahl; das Desktop-Programm setzt "standard"
@@ -105,11 +106,12 @@ def stand():
     aktiv = [k for k in konten.values() if k["typ"] in buch.VERMOEGEN_TYPEN and k["waehrung"] == "EUR"]
     aktuell = depot.aktuelle_werte()
     liste = [{"pfad": k["pfad"], "saldo": aktuell.get(k["id"], salden.get(k["id"], 0)), "typ": k["typ"], "aktuell": k["id"] in aktuell,
-              "depot": depot.ist_position(k)}
+              **nur_desktop(depot=depot.ist_position(k))}
              for k in sorted(aktiv, key=lambda k: k["pfad"]) if not k["platzhalter"]]
     vermoegen = sum(x["saldo"] for x in liste)
     # Erspartes = alles, was im Depot liegt. Das Sparziel misst sich am Gesamtvermögen.
-    erspartes = sum(x["saldo"] for x in liste if x["depot"])
+    erspartes = sum(x["saldo"] for x, k in zip(liste, [k for k in sorted(aktiv, key=lambda k: k["pfad"]) if not k["platzhalter"]])
+                    if depot.ist_position(k))
     e = json_laden(EINSTELLUNGEN, {})
     ziel = None
     if e.get("sparziel") and e.get("sparziel_datum"):
@@ -123,7 +125,7 @@ def stand():
     mit_vorschlaegen = sorted(k for k, v in berichte.items() if "W" not in k and vorschlaege_von(v))
     quelle = mit_vorschlaegen[-1] if mit_vorschlaegen else ""
     return {"konten": liste, "vermoegen": vermoegen, "erspartes": erspartes, "ziel": ziel, "monate": monate,
-            "datenstand": datenstand(konten, buchungen).isoformat(),
+            **nur_desktop(datenstand=datenstand(konten, buchungen).isoformat()),
             "vorschlaege": vorschlaege_von(berichte.get(quelle, {})), "vorschlaege_aus": quelle}
 
 
@@ -138,9 +140,16 @@ def kontenliste():
             for k in sorted(konten.values(), key=lambda k: k["pfad"]) if k["typ"] != "ROOT"]
 
 
+def nur_desktop(**werte):
+    """Zusätzliche Felder einer Antwort, die es nur im Desktop-Programm gibt."""
+    return werte if DESKTOP else {}
+
+
 def datenstand(konten, buchungen):
     """Letzter Tag mit Einnahme oder Ausgabe (höchstens heute): so weit reichen die Daten. Tage danach sind
     nicht „0 €“, sondern noch nicht importiert, und zählen in keinem Durchschnitt mit."""
+    if not DESKTOP:
+        return date.today()
     heute = date.today().isoformat()
     tage = [b["datum"] for b in buchungen if b["datum"] <= heute
             and any(konten[s["konto"]]["typ"] in ("EXPENSE", "INCOME") for s in b["splits"])]
@@ -149,7 +158,7 @@ def datenstand(konten, buchungen):
 
 def offener_monat(stand):
     """Der noch unvollständige Monat (ohne ihn rechnen die Ø); endet der Datenstand am Monatsletzten, ist es der nächste."""
-    return (stand + timedelta(days=1)).strftime("%Y-%m")
+    return (stand + timedelta(days=1) if DESKTOP else stand).strftime("%Y-%m")
 
 
 def messmonate(konten, buchungen, heute=None):
@@ -190,7 +199,7 @@ def gesamtmonat():
             "ausgaben_vormonat": 0, "schnitt_monate": voll, "ausgaben_schnitt": sum(schnitt.values()), "von": monate[0],
             "kategorien": [{"pfad": p, "betrag": ausgaben.get(p, 0), "vormonat": 0, "schnitt": schnitt.get(p, 0)}
                            for p in sorted(set(ausgaben) | set(schnitt), key=lambda p: -ausgaben.get(p, 0))],
-            "einnahmequellen": [], "buchungen": [], "fix_kategorien": sorted(fix_kategorien(konten))}
+            "einnahmequellen": [], "buchungen": [], **nur_desktop(fix_kategorien=sorted(fix_kategorien(konten)))}
 
 
 def jahr(j):
@@ -381,15 +390,15 @@ def monat(m):
                 if k["typ"] == "EXPENSE":
                     summen[k["pfad"]] = summen.get(k["pfad"], 0) + s["betrag"]
     schnitt = {p: round(v / len(schnitt_monate)) for p, v in summen.items()} if schnitt_monate else {}
-    budgets = json_laden(EINSTELLUNGEN, {}).get("budgets") or {}
+    budgets = json_laden(EINSTELLUNGEN, {}).get("budgets") or {} if DESKTOP else {}
     return {"monat": m, "vormonat": vor, "einnahmen": summe_ein, "ausgaben": summe_aus, "kurs": kurs,
             "ausgaben_vormonat": sum(davor.values()), "schnitt_monate": schnitt_monate,
             "ausgaben_schnitt": sum(schnitt.values()), "kategorien": [
                 {"pfad": p, "betrag": ausgaben.get(p, 0), "vormonat": davor.get(p, 0), "schnitt": schnitt.get(p, 0),
-                 "budget": budgets.get(p)}
+                 **nur_desktop(budget=budgets.get(p))}
                 for p in sorted(set(ausgaben) | set(schnitt) | set(budgets), key=lambda p: (-ausgaben.get(p, 0), -schnitt.get(p, 0)))],
             "einnahmequellen": [{"pfad": p, "betrag": b} for p, b in sorted(einnahmen.items(), key=lambda x: -x[1])],
-            "buchungen": zeilen, "fix_kategorien": sorted(fix_kategorien(konten))}
+            "buchungen": zeilen, **nur_desktop(fix_kategorien=sorted(fix_kategorien(konten)))}
 
 
 def kuchen_bauen(baum, gesamt):
@@ -428,6 +437,8 @@ FIX_VORGABE = ("Wohnen", "Abos", "Versicherungen & Gebühren")  # Kategorienamen
 
 def fix_kategorien(konten):
     """Pfade der Ausgabenkategorien, die immer als Fixkosten zählen (Einstellungen, sonst die Vorgabe)."""
+    if not DESKTOP:
+        return set()
     e = json_laden(EINSTELLUNGEN, {})
     if "fix_kategorien" in e:
         return set(e["fix_kategorien"])
@@ -627,20 +638,20 @@ def positionen_lesen(daten):
 def design():
     try:
         e = json_laden(EINSTELLUNGEN, {})
-    except tresor.Gesperrt:  # Sperrbildschirm: Standardfarben
+    except buch.Gesperrt:  # Sperrbildschirm: Standardfarben
         e = {}
     d = e.get("design")
     m = e.get("modus")
     return {"design": d if d in DESIGNS else DESIGN_STANDARD, "farben": e.get("farben") or None,
-            "modus": m if m in MODI else MODI[0]}
+            **nur_desktop(modus=m if m in MODI else MODI[0])}
 
 
 def mit_design(text):
     """Setzt Darstellung und eigene Farben schon beim Ausliefern, damit nichts aufblitzt."""
     d = design()
     stil = "".join(f"--c-{k}: {v}; " for k, v in (d["farben"] or {}).items())
-    return text.replace('<html lang="de">', f'<html lang="de" data-design="{d["design"]}" data-modus="{d["modus"]}" '
-                                            f'style="{stil.strip()}">', 1)
+    modus = f' data-modus="{d["modus"]}"' if DESKTOP else ""
+    return text.replace('<html lang="de">', f'<html lang="de" data-design="{d["design"]}"{modus} style="{stil.strip()}">', 1)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -681,7 +692,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             arbeit()
-        except tresor.Gesperrt as ex:
+        except buch.Gesperrt as ex:
             self.fehler(423, str(ex))
         except (BuchFehler, ValueError, KeyError, TypeError) as ex:
             self.fehler(400, str(ex) if isinstance(ex, BuchFehler) else "Ungültige Eingabe")
@@ -699,6 +710,8 @@ class Handler(BaseHTTPRequestHandler):
         self.ausfuehren(self.entfernen)
 
     def lesen(self):
+        if DESKTOP:
+            import csvdaten  # liegt in desktop/, im Add-on gibt es das nicht
         teile = urllib.parse.urlsplit(self.path)
         pfad, q = teile.path, urllib.parse.parse_qs(teile.query)
         if pfad == "/":
@@ -711,9 +724,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.antwort(200, {"konten": kontenliste()})
         if pfad == "/api/monat":
             return self.antwort(200, monat(q.get("m", [""])[0]))
-        if pfad == "/api/tage":
+        if DESKTOP and pfad == "/api/tage":
             return self.antwort(200, tage(q.get("bis", [""])[0], q.get("monate", ["3"])[0]))
-        if pfad == "/api/jahr":
+        if DESKTOP and pfad == "/api/jahr":
             return self.antwort(200, jahr(q.get("j", [""])[0]))
         if pfad == "/api/wiederkehrend":
             return self.antwort(200, {"liste": json_laden(ausgaben.WIEDERKEHREND, [])})
@@ -728,28 +741,30 @@ class Handler(BaseHTTPRequestHandler):
             return self.antwort(200, bericht(q.get("k", ["gesamt"])[0]))
         if pfad == "/api/einstellungen":
             return self.antwort(200, {**json_laden(EINSTELLUNGEN, {}), **design(), "ki": lokal_ki.an(),
-                                      "fix_kategorien": sorted(fix_kategorien(buch.lesen()[0]))})
+                                      **({"fix_kategorien": sorted(fix_kategorien(buch.lesen()[0]))} if DESKTOP else {})})
         if pfad == "/api/analyse":
             return self.antwort(200, analyse(q.get("k", ["gesamt"])[0]))
-        if pfad == "/api/daten/zaehlen":
+        if DESKTOP and pfad == "/api/daten/zaehlen":
             return self.antwort(200, csvdaten.zaehlen(q.get("von", [""])[0], q.get("bis", [""])[0]))
-        if pfad == "/api/daten/loeschen":
+        if DESKTOP and pfad == "/api/daten/loeschen":
             return self.antwort(200, csvdaten.loeschen_vorschau(q.get("von", [""])[0], q.get("bis", [""])[0],
                                                                 q.get("eroeffnung", [""])[0] == "1"))
-        if pfad == "/api/daten/export":
+        if DESKTOP and pfad == "/api/daten/export":
             von, bis = q.get("von", [""])[0], q.get("bis", [""])[0]
             text, _, _ = csvdaten.exportieren(von, bis, q.get("format", ["gnucash"])[0], q.get("datum", ["de"])[0])
             name = f"buchungen_{von or 'anfang'}_bis_{bis or 'heute'}.csv"
             return self.antwort(200, typ="text/csv; charset=utf-8", roh=text.encode("utf-8"),
                                 kopf={"Content-Disposition": f'attachment; filename="{name}"'})
         if pfad == "/api/export":
-            return self.antwort(200, typ="application/octet-stream", roh=tresor.lesen(buch.BUCH), kopf={
+            return self.antwort(200, typ="application/octet-stream", roh=buch.datei_lesen(buch.BUCH), kopf={
                 "Content-Disposition": 'attachment; filename="haushaltsbuch.gnucash"'})
         self.fehler(404, "Nicht gefunden")
 
     def anlegen(self):
+        if DESKTOP:
+            import csvdaten
         pfad = urllib.parse.urlsplit(self.path).path
-        if pfad in ("/api/daten/pruefen", "/api/daten/import"):
+        if DESKTOP and pfad in ("/api/daten/pruefen", "/api/daten/import"):
             q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             von, bis, roh = q.get("von", [""])[0], q.get("bis", [""])[0], self.koerper(MAX_IMPORT)
             if pfad.endswith("pruefen"):
@@ -760,7 +775,7 @@ class Handler(BaseHTTPRequestHandler):
             faellige_buchen()
             return self.antwort(200, {"konten": konten, "buchungen": buchungen})
         daten = json.loads(self.koerper() or b"{}")
-        if pfad == "/api/daten/loeschen":
+        if DESKTOP and pfad == "/api/daten/loeschen":
             anzahl = csvdaten.loeschen(str(daten.get("von") or ""), str(daten.get("bis") or ""),
                                        daten.get("anzahl", -1), bool(daten.get("eroeffnung")))
             return self.antwort(200, {"geloescht": anzahl})
@@ -843,9 +858,9 @@ class Handler(BaseHTTPRequestHandler):
         if pfad == "/api/bank/einstellungen":
             bank.einstellungen_speichern(daten)
             return self.antwort(200, {"ok": True})
-        if pfad == "/api/einstellungen" and ("design" in daten or "farben" in daten or "modus" in daten):
+        if pfad == "/api/einstellungen" and ("design" in daten or "farben" in daten or DESKTOP and "modus" in daten):
             e = json_laden(EINSTELLUNGEN, {})
-            if "modus" in daten:
+            if DESKTOP and "modus" in daten:
                 if daten["modus"] not in MODI:
                     return self.fehler(400, "Unbekannter Modus")
                 e["modus"] = daten["modus"]
@@ -861,7 +876,7 @@ class Handler(BaseHTTPRequestHandler):
                 e["farben"] = f or None
             json_speichern(EINSTELLUNGEN, e)
             return self.antwort(200, design())
-        if pfad == "/api/einstellungen" and "budgets" in daten:
+        if pfad == "/api/einstellungen" and DESKTOP and "budgets" in daten:
             konten, _ = buch.lesen()
             erlaubt = {k["pfad"] for k in konten.values() if k["typ"] == "EXPENSE" and not k["platzhalter"]}
             roh = daten["budgets"] or {}
@@ -877,7 +892,7 @@ class Handler(BaseHTTPRequestHandler):
                 neu["fix_kategorien"] = sorted(set(fix))
             json_speichern(EINSTELLUNGEN, neu)
             return self.antwort(200, {"budgets": budgets})
-        if pfad == "/api/einstellungen" and "reiter_aus" in daten:
+        if pfad == "/api/einstellungen" and DESKTOP and "reiter_aus" in daten:
             # Ausgeblendete Reiter (nur Anzeige, die Funktionen bleiben). Liste leer = alle sichtbar.
             aus = daten["reiter_aus"]
             if not isinstance(aus, list) or any(r not in AUSBLENDBARE_REITER for r in aus):
