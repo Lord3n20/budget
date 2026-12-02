@@ -84,7 +84,7 @@ def lesen(pfad):
     return roh if klartext_datei(pfad) else entschluesseln(roh)
 
 
-def schreiben(pfad, roh):
+def schreiben(pfad, roh, nur_ich=False):
     """Schreibt atomar; im Desktop-Programm verschlüsselt (gesperrt: Fehler statt Klartext)."""
     pfad = Path(pfad)
     if aktiv and not klartext_datei(pfad):
@@ -92,6 +92,8 @@ def schreiben(pfad, roh):
             raise Gesperrt()
         roh = verschluesseln(roh)
     tmp = pfad.with_name(pfad.name + ".tmp")
+    if nur_ich:
+        buch_modul.nur_ich_anlegen(tmp)
     with open(tmp, "wb") as f:
         f.write(roh)
         if aktiv:  # nach einem Absturz nie eine leere Datei statt der alten

@@ -162,10 +162,18 @@ def datei_lesen(pfad):
     return Path(pfad).read_bytes()
 
 
-def datei_schreiben(pfad, roh):
+def datei_schreiben(pfad, roh, nur_ich=False):
     tmp = Path(pfad).with_suffix(".tmp")
+    if nur_ich:
+        nur_ich_anlegen(tmp)
     tmp.write_bytes(roh)
     os.replace(tmp, pfad)
+
+
+def nur_ich_anlegen(tmp):
+    """Leere Datei mit Rechten 600, bevor etwas hineinkommt (z. B. Schlüssel)."""
+    tmp.unlink(missing_ok=True)
+    os.close(os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
 
 
 def json_laden(pfad, standard):

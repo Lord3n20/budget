@@ -21,6 +21,7 @@ import csvdaten
 import ausgaben
 import bank
 import depot
+import ki_anbieter
 import lokal_ki
 from buch import BuchFehler, DATA, cent, json_laden, json_speichern, lock
 
@@ -155,14 +156,14 @@ def stand():
         for s in b["splits"]:
             salden[s["konto"]] = salden.get(s["konto"], 0) + s["betrag"]
     aktiv = [k for k in konten.values() if k["typ"] in buch.VERMOEGEN_TYPEN and k["waehrung"] == "EUR"]
+    e = json_laden(EINSTELLUNGEN, {})
+    gespart = gespart_konten(konten, e)
     aktuell = depot.aktuelle_werte()
     liste = [{"pfad": k["pfad"], "saldo": aktuell.get(k["id"], salden.get(k["id"], 0)), "typ": k["typ"], "aktuell": k["id"] in aktuell,
-              "depot": depot.ist_position(k)}
+              "depot": depot.ist_position(k), "gespart": k["id"] in gespart}
              for k in sorted(aktiv, key=lambda k: k["pfad"]) if not k["platzhalter"]]
     vermoegen = sum(x["saldo"] for x in liste)
     # Erspartes = die als gespart eingestellten Konten. Das Sparziel misst sich am Gesamtvermögen.
-    e = json_laden(EINSTELLUNGEN, {})
-    gespart = gespart_konten(konten, e)
     erspartes = sum(x["saldo"] for x, k in zip(liste, [k for k in sorted(aktiv, key=lambda k: k["pfad"]) if not k["platzhalter"]])
                     if k["id"] in gespart)
     ziel = None
@@ -183,7 +184,9 @@ def stand():
 
 
 def vorschlaege_von(v):
-    """Sparvorschläge eines Berichts: die von Claude, sonst die der lokalen KI."""
+    """Sparvorschläge eines Berichts: die von Claude, sonst die der lokalen KI; ausgeblendet keine."""
+    if not ki_anbieter.zeigen("bericht"):
+        return []
     return v.get("vorschlaege") or (v.get("lokal") or {}).get("vorschlaege") or []
 
 
@@ -702,17 +705,21 @@ def analyse(kennung):
            "laeuft": lokal_ki.laeuft(), "status": lokal_ki.zustand["bericht"]}
     if lokal_ki.an():
         aus.update(anweisungen=lokal_ki.anweisungen_liste(), hinweise=lokal_ki.hinweise(), profil=lokal_ki.profil())
+    if ki_anbieter.eingestellt():
+        aus["ki_an"] = {f: lokal_ki.an(f) for f in ("bericht", "gesamt", "verbessern")}
+        aus["ki_zeigen"] = {f: ki_anbieter.zeigen(f) for f in ki_anbieter.FUNKTIONEN}
     aus["reaktion"] = lokal_ki.reaktionen().get(kennung)
     if kennung == "gesamt":
-        aus["gesamt"] = json_laden(lokal_ki.GESAMT, {})
+        aus["gesamt"] = json_laden(lokal_ki.GESAMT, {}) if ki_anbieter.zeigen("gesamt") else {}
         return aus
     if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", kennung):
         raise BuchFehler("Zeitraum gesamt oder JJJJ-MM angeben")
-    b = json_laden(ausgaben.BERICHTE, {}).get(kennung) or {}
+    b = (json_laden(ausgaben.BERICHTE, {}).get(kennung) or {}) if ki_anbieter.zeigen("bericht") else {}
     lokal = b.get("lokal") or {}
     aus["monat"] = {"kennung": kennung, "claude": {"text": b.get("text", ""), "erstellt": b.get("erstellt", "")},
                     "lokal": {"text": lokal.get("text", ""), "depot": lokal.get("depot", ""), "erstellt": lokal.get("erstellt", ""),
-                              "punkte": lokal.get("punkte") or [], "rezept": lokal.get("rezept", "")},
+                              "punkte": lokal.get("punkte") or [], "rezept": lokal.get("rezept", ""),
+                              **({"von": lokal["von"]} if lokal.get("von") else {})},
                     "vorschlaege": vorschlaege_von(b)}
     return aus
 
@@ -741,6 +748,13 @@ def mit_design(text):
     d = design()
     stil = "".join(f"--c-{k}: {v}; " for k, v in (d["farben"] or {}).items())
     return text.replace('<html lang="de">', f'<html lang="de" data-design="{d["design"]}" data-modus="{d["modus"]}" style="{stil.strip()}">', 1)
+
+
+def umsaetze_zeigen():
+    """Offene Umsätze; ist die Bank-KI ausgeblendet, ohne ihre Vorschläge (gespeichert bleiben sie)."""
+    if ki_anbieter.zeigen("bank"):
+        return bank.offene()
+    return [{k: v for k, v in u.items() if k not in ("ki_vorschlag", "ki_duplikat", "ki")} for u in bank.offene()]
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -820,16 +834,22 @@ class Handler(BaseHTTPRequestHandler):
         if pfad == "/api/vorschlaege":
             return self.antwort(200, {"liste": [v for v in ausgaben.vorschlaege_laden() if v["status"] == "offen"]})
         if pfad == "/api/depot":
-            return self.antwort(200, {**depot.uebersicht(), "update": json_laden(lokal_ki.DEPOT_UPDATE, {})})
+            return self.antwort(200, {**depot.uebersicht(), "update": json_laden(lokal_ki.DEPOT_UPDATE, {}) if ki_anbieter.zeigen("depot") else {}})
         if pfad == "/api/bank":
-            return self.antwort(200, {**bank.einstellungen_lesen(), "umsaetze": bank.offene(),
-                                      "automatisch": bank.automatisch_erledigt(), "ki": lokal_ki.an(), "ki_status": lokal_ki.status()})
+            return self.antwort(200, {**bank.einstellungen_lesen(), "umsaetze": umsaetze_zeigen(),
+                                      "automatisch": bank.automatisch_erledigt(), "ki": lokal_ki.an(),
+                                      **({"ki_wartet": lokal_ki.an("bank") and ki_anbieter.zeigen("bank") and ki_anbieter.von_selbst("bank")}
+                                         if ki_anbieter.eingestellt() else {}), "ki_status": lokal_ki.status()})
         if pfad == "/api/bericht":
             return self.antwort(200, bericht(q.get("k", ["gesamt"])[0]))
         if pfad == "/api/einstellungen":
             return self.antwort(200, {**json_laden(EINSTELLUNGEN, {}), **design(), "ki": lokal_ki.an(), "oberflaeche": oberflaeche(),
                                       "gespart": gespart_liste(),
                                       "fix_kategorien": sorted(fix_kategorien(buch.lesen()[0])) if buch.vorhanden() else []})
+        if pfad == "/api/ki":
+            return self.antwort(200, ki_anbieter.stand())
+        if pfad == "/api/ki/gesendet":
+            return self.antwort(200, {"liste": json_laden(ki_anbieter.GESENDET, [])})
         if pfad == "/api/tagestipp":
             return self.antwort(200, lokal_ki.tipp_stand())
         if pfad == "/api/analyse":
@@ -871,6 +891,14 @@ class Handler(BaseHTTPRequestHandler):
             konten, buchungen = buch.neu_anlegen({"Girokonto": cent(daten.get("giro") or 0),
                                                   "Bargeld": cent(daten.get("bargeld") or 0)})
             return self.antwort(200, {"konten": konten, "buchungen": buchungen})
+        if pfad == "/api/ki/test":
+            return self.antwort(200, ki_anbieter.testen(daten.get("dienst")))
+        if pfad == "/api/ki/start":
+            lokal_ki.starten(daten.get("funktion"))
+            return self.antwort(200, {"ok": True})
+        if pfad == "/api/ki/gesendet/leeren":
+            ki_anbieter.gesendet_leeren()
+            return self.antwort(200, {"ok": True})
         if pfad == "/api/tagestipp/neu":
             lokal_ki.auftrag("tipp")
             return self.antwort(200, {"ok": True})
@@ -946,6 +974,12 @@ class Handler(BaseHTTPRequestHandler):
                 liste[i] = wiederkehrend_pruefen(daten, liste[i])
                 json_speichern(ausgaben.WIEDERKEHREND, liste)
             return self.antwort(200, {"gebucht": faellige_buchen()})
+        if pfad == "/api/ki":
+            ki_anbieter.speichern(daten)
+            return self.antwort(200, ki_anbieter.stand())
+        if pfad == "/api/ki/schluessel":
+            ki_anbieter.schluessel_setzen(daten.get("dienst"), daten.get("schluessel"))
+            return self.antwort(200, ki_anbieter.stand())
         if pfad == "/api/analyse/anweisung":
             lokal_ki.anweisung_speichern(str(daten.get("name") or ""), daten.get("text"))
             return self.antwort(200, {"anweisungen": lokal_ki.anweisungen_liste()})

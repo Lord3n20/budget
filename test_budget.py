@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import sys
 import tempfile
 import threading
@@ -88,6 +89,12 @@ def modus(desktop):
     else:
         buch.datei_lesen, buch.datei_schreiben = DATEI_LESEN, DATEI_SCHREIBEN
 
+
+try:
+    import cryptography  # noqa: F401
+    MIT_KRYPTO = True
+except ImportError:
+    MIT_KRYPTO = False
 
 DATEI_LESEN, DATEI_SCHREIBEN = buch.datei_lesen, buch.datei_schreiben
 
@@ -304,6 +311,547 @@ class Oberflaeche(Basis):
         c = starten(ausgaben.Handler)
         self.assertEqual(anfrage(f"{c}/api/einstellungen", {"oberflaeche": {}}, "PUT")[0], 501)
         self.assertNotIn("karten_weg", anfrage(f"{c}/werkzeug/kategorien_und_zahlkonten", {})[1])
+
+
+class Dienst:
+    """Nachgestellter KI-Dienst: Claude-API und OpenAI-kompatibel; hält jede Anfrage fest."""
+
+    def __init__(self):
+        from http.server import BaseHTTPRequestHandler
+        self.anfragen, self.status, self.antwort, self.kopf, self.warten = [], 200, None, {}, 0
+        dienst = self
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                k = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                dienst.anfragen.append({"pfad": self.path, "kopf": dict(self.headers), "koerper": k})
+                time.sleep(dienst.warten)
+                if dienst.antwort is not None:
+                    roh = dienst.antwort if isinstance(dienst.antwort, bytes) else json.dumps(dienst.antwort).encode()
+                else:
+                    text = dienst.text(k)
+                    roh = json.dumps({"stop_reason": "end_turn", "content": [{"type": "thinking", "thinking": ""}, {"type": "text", "text": text}]}
+                                     if self.path == "/v1/messages" else
+                                     {"choices": [{"finish_reason": "stop", "message": {"content": text}}]}).encode()
+                self.send_response(dienst.status)
+                for n, w in dienst.kopf.items():
+                    self.send_header(n, w)
+                self.send_header("Content-Length", str(len(roh)))
+                self.end_headers()
+                try:
+                    self.wfile.write(roh)
+                except OSError:
+                    pass
+        self.url = starten(H)
+
+    @staticmethod
+    def system(k):
+        return k.get("system") or "".join(n["content"] for n in k["messages"] if n["role"] == "system")
+
+    def text(self, k):
+        s = self.system(k)
+        if s.startswith("Du gibst einen kurzen Spartipp"):
+            return json.dumps(Tagestipp.GUT)
+        if "Kategorie" in s and "Frühere" in s:
+            return "1: Ausgaben:Lebensmittel"
+        if "Depot-Update" in s:
+            return "Ruhige Woche."
+        return '{"fazit": "FREMDFAZIT", "punkte": [], "vorschlaege": [], "depot": "erfunden", "achten": []}'
+
+    def gesendet(self):
+        """Alles, was inhaltlich hinausging."""
+        return "\n".join(self.system(a["koerper"]) + "\n" + a["koerper"]["messages"][-1]["content"] for a in self.anfragen)
+
+
+class KIEinstellen(Basis):
+    """Einstellungen → KI: wer was macht, was hinausgeht, Schlüssel, Fehler."""
+
+    KEY = "sk-GEHEIMSCHLUESSEL-123456"
+
+    def setUp(self):
+        super().setUp()
+        import ki_anbieter
+        import lokal_ki
+        self.a, self.ki = ki_anbieter, lokal_ki
+        self.lokal, self.dienst = FalscheKI, Dienst()
+        FalscheKI.anfragen.clear()
+        FalscheKI.tipp = json.dumps(Tagestipp.GUT)
+        alt = lokal_ki.URL, ki_anbieter.CLAUDE_URL, ki_anbieter.EIGENE_NETZE, socket.getaddrinfo
+        self.addCleanup(lambda: (setattr(lokal_ki, "URL", alt[0]), setattr(ki_anbieter, "CLAUDE_URL", alt[1]),
+                                 setattr(ki_anbieter, "EIGENE_NETZE", alt[2]), setattr(socket, "getaddrinfo", alt[3])))
+        lokal_ki.URL = starten(FalscheKI.handler())
+        ki_anbieter.CLAUDE_URL = self.dienst.url
+        self.frei_konto = buch.konto_anlegen("Freizeit", AUSG)
+        for m in ("09", "10", "11"):
+            buch.buchen("einnahme", f"2026-{m}-01", "GEHEIMLOHN", GIRO, [{"konto": EINK, "betrag": 345678}])
+            buch.buchen("umbuchung", f"2026-{m}-02", "GEHEIMSPAREN", GIRO, [{"konto": DEPOT, "betrag": 5713}])
+            buch.buchen("ausgabe", f"2026-{m}-05", "Laden", GIRO, [{"konto": LEB, "betrag": 9100}])
+            buch.buchen("ausgabe", f"2026-{m}-28", "Kino", GIRO, [{"konto": self.frei_konto, "betrag": 1820}])
+        buch.json_speichern(budget.EINSTELLUNGEN, {
+            "sparziel": 7654321, "sparziel_datum": "2030-01-01", "ki_profil": "GEHEIMPERSON", "ki_hinweise": "GEHEIMHINWEIS",
+            "ki_anweisungen": {"bericht": "GEHEIMANWEISUNG", "gesamt": "GEHEIMANWEISUNG", "depot": "GEHEIMANWEISUNG", "pruefung": "GEHEIMANWEISUNG"}})
+        buch.json_speichern(ausgaben.BERICHTE, {"2026-09": {"lokal": {"text": "GEHEIMBERICHT", "vorschlaege": [{"titel": "GEHEIMVORSCHLAG", "betrag": 100}]}},
+                                                "2026-10": {"lokal": {"text": "GEHEIMBERICHT", "vorschlaege": [{"titel": "GEHEIMVORSCHLAG", "betrag": 100}]}}})
+        self.url = starten(budget.Handler)
+
+    def setzen(self, wert, pfad="api/ki", erwartet=200):
+        code, roh = anfrage(f"{self.url}/{pfad}", wert, "PUT")
+        self.assertEqual(code, erwartet, roh)
+        return json.loads(roh)
+
+    def claude(self, **freigabe):
+        self.setzen({"anbieter": "claude", "freigabe": {"claude": freigabe}} if freigabe else {"anbieter": "claude"})
+        self.setzen({"dienst": "claude", "schluessel": self.KEY}, "api/ki/schluessel")
+
+    def eigen(self, **k):
+        self.setzen({"anbieter": "eigen", "eigen": {"adresse": self.dienst.url, "modell": "test-modell"}})
+        self.setzen({"dienst": "eigen", "schluessel": self.KEY}, "api/ki/schluessel")
+
+    def fremd_machen(self):
+        """Der nachgestellte Dienst soll als fremd gelten (kein eigenes Netz)."""
+        self.a.EIGENE_NETZE = []
+
+    def warten(self):
+        for _ in range(300):
+            if not self.ki.laeuft():
+                return
+            time.sleep(0.02)
+
+    def alles_laufen_lassen(self):
+        for f in (lambda: self.ki.bericht_erstellen("2026-11"), self.ki.gesamt_erstellen, self.ki.tipp_erstellen):
+            f()
+
+    # ---------- Vorgabe ----------
+
+    def test_ohne_einstellung_wie_bisher(self):
+        self.assertFalse(self.a.eingestellt())
+        s = json.loads(anfrage(f"{self.url}/api/ki")[1])
+        self.assertEqual((s["anbieter"], s["ausgeblendet"], set(s["gruende"].values())), ("lokal", False, {""}))
+        self.assertEqual({tuple(x.values()) for x in s["funktionen"].values()}, {("standard", "auto", True)})
+        self.assertFalse(any(v for d in s["freigabe"].values() for v in d.values()))
+        a = json.loads(anfrage(f"{self.url}/api/analyse")[1])
+        self.assertNotIn("ki_an", a)
+        self.alles_laufen_lassen()
+        self.assertEqual(self.dienst.anfragen, [])
+        self.assertIn("GEHEIMDEPOT", FalscheKI.anfragen[0][1])  # die lokale KI bekommt wie bisher alles
+        self.assertNotIn("von", buch.json_laden(ausgaben.BERICHTE, {})["2026-11"]["lokal"])
+        self.assertFalse(self.a.GESENDET.exists() or self.a.SCHLUESSEL.exists())
+        # Desktop ohne lokale KI: aus, wie bisher.
+        self.ki.URL = ""
+        self.assertFalse(self.ki.an())
+        self.assertEqual(self.a.grund("bericht"), "keine lokale KI vorhanden")
+
+    def test_mit_vorgabe_gespeichert_gleiche_anfragen(self):
+        self.alles_laufen_lassen()
+        ohne = list(FalscheKI.anfragen)
+        FalscheKI.anfragen.clear()
+        b = buch.json_laden(ausgaben.BERICHTE, {})
+        b.pop("2026-11")
+        buch.json_speichern(ausgaben.BERICHTE, b)
+        self.ki.TIPP.unlink()
+        self.setzen({"anbieter": "lokal"})
+        self.alles_laufen_lassen()
+        self.assertEqual(FalscheKI.anfragen, ohne)
+
+    # ---------- Aus und Ausblenden ----------
+
+    def test_aus_und_ausgeblendet_machen_keine_anfrage(self):
+        self.alles_laufen_lassen()
+        berichte = buch.json_laden(ausgaben.BERICHTE, {})
+        self.claude()
+        FalscheKI.anfragen.clear()
+        for wert in ({"anbieter": "aus"}, {"anbieter": "claude", "ausgeblendet": True}):
+            self.setzen(wert)
+            self.ki.monatliches()
+            self.ki.bank_anstossen(von_hand=True)
+            self.ki.reagieren("2026-11", 1, "Gut")
+            for f in self.a.FUNKTIONEN:
+                self.assertEqual(anfrage(f"{self.url}/api/ki/start", {"funktion": f})[0], 400, f)
+            for pfad, d in (("analyse/neu", {"ziel": "2026-11"}), ("analyse/neu", {"ziel": "gesamt"}), ("tagestipp/neu", {})):
+                self.assertEqual(anfrage(f"{self.url}/api/{pfad}", d)[0], 400, pfad)
+            self.warten()
+            self.assertEqual((FalscheKI.anfragen, self.dienst.anfragen), ([], []), wert)
+        self.assertEqual(anfrage(f"{self.url}/api/ki/test", {"dienst": "claude"})[0], 400)
+        self.assertEqual(self.dienst.anfragen, [])
+        # Ausgeblendet: keine KI-Texte, aber alles noch da.
+        a = json.loads(anfrage(f"{self.url}/api/analyse?k=2026-11")[1])
+        self.assertEqual((a["monat"]["lokal"]["text"], a["monat"]["vorschlaege"], a["ki"]), ("", [], False))
+        self.assertEqual(json.loads(anfrage(f"{self.url}/api/analyse")[1])["gesamt"], {})
+        self.assertEqual(json.loads(anfrage(f"{self.url}/api/tagestipp")[1]), {"tipp": None})
+        self.assertEqual(budget.stand()["vorschlaege"], [])
+        self.assertEqual(buch.json_laden(ausgaben.BERICHTE, {}), berichte)
+        self.setzen({"ausgeblendet": False, "anbieter": "lokal"})
+        self.assertEqual(json.loads(anfrage(f"{self.url}/api/analyse?k=2026-11")[1])["monat"]["lokal"]["text"], "GEHEIMFAZIT lokal")
+
+    def test_einzeln_ausblenden(self):
+        self.alles_laufen_lassen()
+        self.setzen({"funktionen": {"tipp": {"zeigen": False}, "gesamt": {"zeigen": False}}})
+        self.assertEqual(json.loads(anfrage(f"{self.url}/api/tagestipp")[1]), {"tipp": None})
+        a = json.loads(anfrage(f"{self.url}/api/analyse")[1])
+        self.assertEqual((a["gesamt"], a["ki_zeigen"]["bericht"]), ({}, True))
+        self.assertTrue(json.loads(anfrage(f"{self.url}/api/analyse?k=2026-11")[1])["monat"]["lokal"]["text"])
+        self.assertTrue(self.ki.TIPP.exists() and self.ki.GESAMT.exists())
+
+    def test_nur_eine_analyse_und_nur_auf_knopfdruck(self):
+        alt = self.ki.bericht_faellig, self.ki.depot_update_faellig, self.ki.tipp_faellig, self.ki.gesamt_faellig
+        self.addCleanup(lambda: [setattr(self.ki, n, f) for n, f in zip(("bericht_faellig", "depot_update_faellig", "tipp_faellig", "gesamt_faellig"), alt)])
+        self.ki.bericht_faellig, self.ki.depot_update_faellig, self.ki.tipp_faellig = lambda j: "2026-11", lambda j: True, lambda j: True
+        # Nur das Gesamtfazit, alles andere aus.
+        self.setzen({"anbieter": "aus", "funktionen": {"gesamt": {"anbieter": "lokal"}}})
+        self.assertTrue(alt[3](datetime(2026, 12, 2)))
+        self.assertFalse(alt[3](datetime(2026, 12, 9)))
+        self.ki.gesamt_faellig = lambda j: True
+        self.ki.monatliches()
+        self.assertEqual([("Gesamtfazit" in s or s.startswith("GEHEIMANWEISUNG")) for s, _ in FalscheKI.anfragen], [True])
+        FalscheKI.anfragen.clear()
+        # Nur auf Knopfdruck: von selbst nichts, mit Knopf schon, und danach kein Gesamtfazit.
+        self.setzen({"anbieter": "lokal", "funktionen": {f: {"anbieter": "standard", "start": "knopf"} for f in self.a.FUNKTIONEN}})
+        self.ki.gesamt_faellig = alt[3]
+        self.ki.monatliches()
+        self.ki.bank_anstossen()
+        self.ki.reagieren("2026-11", 1, "Gut")
+        self.warten()
+        self.assertEqual(FalscheKI.anfragen, [])
+        self.assertEqual(anfrage(f"{self.url}/api/analyse/neu", {"ziel": "2026-11"})[0], 200)
+        self.warten()
+        self.assertEqual(len(FalscheKI.anfragen), 2)  # Entwurf und Prüfung
+
+    def test_claude_reicht_selbst_ein(self):
+        self.setzen({"funktionen": {"bericht": {"anbieter": "claude_mcp"}}})
+        self.assertIn("selbst", self.a.grund("bericht"))
+        self.assertEqual(anfrage(f"{self.url}/api/ki/start", {"funktion": "bericht"})[0], 400)
+        c = starten(ausgaben.Handler)
+        self.assertEqual(anfrage(f"{c}/werkzeug/monatsbericht_speichern", {"monat": "2026-11", "text": "Von Claude", "vorschlaege": []})[0], 200)
+        self.assertEqual(json.loads(anfrage(f"{self.url}/api/analyse?k=2026-11")[1])["monat"]["claude"]["text"], "Von Claude")
+        self.assertEqual(FalscheKI.anfragen, [])
+        self.setzen({"funktionen": {"tipp": {"anbieter": "claude_mcp"}}}, erwartet=400)
+        self.setzen({"anbieter": "claude_mcp", "funktionen": {"bericht": {"anbieter": "standard"}}})
+        self.assertEqual(self.a.grund("tipp"), "ausgeschaltet")
+
+    # ---------- Was hinausgeht ----------
+
+    GEHEIM = ("GEHEIM", "3456.78", "57.13", "76543.21", "Sparziel:", "Vermögen:", "Kontostände heute", "Einnahmen im Monat", "Sparquote -",
+              "9876", "1234.56", "Girokonto", "Verrechnungskonto")
+
+    def test_claude_bekommt_ohne_freigabe_nur_ausgaben(self):
+        self.claude()
+        self.alles_laufen_lassen()
+        self.assertEqual(FalscheKI.anfragen, [])
+        self.assertEqual({a["pfad"] for a in self.dienst.anfragen}, {"/v1/messages"})
+        k = self.dienst.anfragen[0]
+        self.assertEqual((k["kopf"]["x-api-key"], k["kopf"]["anthropic-version"]), (self.KEY, "2023-06-01"))
+        self.assertEqual(set(k["koerper"]), {"model", "max_tokens", "messages", "system"})
+        self.assertEqual((k["koerper"]["model"], k["koerper"]["max_tokens"]), ("claude-opus-5-5", 16000))
+        text = self.dienst.gesendet()
+        for geheim in self.GEHEIM:
+            self.assertNotIn(geheim, text, geheim)
+        for erlaubt in ("Laden", "91.00", "Ausgaben:Lebensmittel"):
+            self.assertIn(erlaubt, text)
+        # Der Bericht ist als Claudes Werk gekennzeichnet; ein erfundener Depot-Teil fällt weg.
+        b = buch.json_laden(ausgaben.BERICHTE, {})["2026-11"]["lokal"]
+        self.assertEqual((b["text"], b["von"], "depot" in b), ("FREMDFAZIT", "Claude (API)", False))
+        self.assertEqual(buch.json_laden(self.ki.GESAMT, {})["von"], "Claude (API)")
+        self.assertEqual(buch.json_laden(self.ki.TIPP, {})["schreiber"], "Claude (API)")
+
+    def test_jede_freigabe_oeffnet_nur_ihre_datenart(self):
+        zeichen = {"einnahmen": "3456.78", "salden": "Girokonto", "sparziel": "76543.21", "depot": "57.13", "person": "GEHEIMPERSON",
+                   "berichte": "GEHEIMBERICHT"}
+        for art, zeigt in zeichen.items():
+            frei = frozenset([art])
+            text = self.ki.bericht_eingabe("2026-11", frei) + self.ki.gesamt_eingabe(frei) + self.ki.tipp_eingabe(self.ki.tipp_daten(), frei)
+            self.assertIn(zeigt, text, art)
+            for andere, geheim in zeichen.items():
+                if andere != art:
+                    self.assertNotIn(geheim, text, (art, geheim))
+            if art != "person":
+                self.assertNotIn("GEHEIMANWEISUNG", text + self.ki.anweisung("bericht", frei) + self.ki.anweisung("gesamt", frei))
+            if art != "salden":
+                self.assertNotIn("Vermögen:", text)
+            if art != "depot":
+                self.assertNotIn("GEHEIMDEPOT", text)  # auch nicht als Kontostand
+        self.assertEqual(self.ki.bericht_eingabe("2026-11", self.a.ALLES), self.ki.bericht_eingabe("2026-11"))
+        self.assertEqual(self.ki.gesamt_eingabe(self.a.ALLES), self.ki.gesamt_eingabe())
+
+    def test_freigabe_wirkt_bis_zum_dienst(self):
+        self.claude(einnahmen=True, person=True)
+        self.ki.bericht_erstellen("2026-11")
+        text = self.dienst.gesendet()
+        for da in ("3456.78", "GEHEIMPERSON", "GEHEIMANWEISUNG"):
+            self.assertIn(da, text)
+        for weg in ("GEHEIMDEPOT", "76543.21", "GEHEIMBERICHT", "Kontostände heute", "57.13"):
+            self.assertNotIn(weg, text, weg)
+        self.setzen({"freigabe": {"claude": {"einnahmen": False}}})
+        self.dienst.anfragen.clear()
+        self.ki.bericht_erstellen("2026-11")
+        self.assertNotIn("3456.78", self.dienst.gesendet())
+
+    def test_aufgaben_ohne_noetige_freigabe_sagen_das(self):
+        self.claude()
+        for f in ("depot", "bank", "verbessern"):
+            self.assertIn("braucht die Freigabe", self.a.grund(f))
+            code, roh = anfrage(f"{self.url}/api/ki/start", {"funktion": f})
+            self.assertEqual(code, 400)
+            self.assertIn("braucht die Freigabe", roh)
+        self.assertEqual(self.dienst.anfragen, [])
+        self.setzen({"freigabe": {"claude": {"depot": True}}})
+        alt = self.ki.depot_zeilen
+        self.addCleanup(setattr, self.ki, "depot_zeilen", alt)
+        self.ki.depot_zeilen = lambda: ["Depot: Testfonds 12.00 EUR"]
+        self.assertTrue(self.ki.depot_update_erstellen())
+        self.assertIn("Testfonds", self.dienst.gesendet())
+        self.assertNotIn("GEHEIMANWEISUNG", self.dienst.gesendet())
+
+    def test_bankumsaetze(self):
+        bank.einstellungen_speichern({"konten": {"gls": GIRO}, "automatik": False})
+        bank.einreichen("gls", [{"datum": "2026-11-29", "betrag": "-9.99", "name": "Neu GmbH", "zweck": "Karte"},
+                                {"datum": "2026-11-29", "betrag": "777.77", "name": "GEHEIMEINGANG", "zweck": "x"}])
+        self.claude()
+        self.ki.bank_einordnen()
+        self.assertEqual(self.dienst.anfragen, [])
+        self.setzen({"freigabe": {"claude": {"bank": True}}})
+        self.ki.bank_einordnen()
+        text = self.dienst.gesendet()
+        self.assertIn("Neu GmbH", text)
+        for geheim in ("GEHEIM", "777.77", "Einnahmen:"):
+            self.assertNotIn(geheim, text, geheim)
+        u = {x["name"]: x for x in bank.offene()}
+        self.assertEqual((u["Neu GmbH"]["ki_vorschlag"], u["GEHEIMEINGANG"]["ki"]), (LEB, "fertig"))
+        self.assertNotIn("ki_vorschlag", u["GEHEIMEINGANG"])
+
+    def test_ansehen_was_gesendet_wurde(self):
+        self.claude(einnahmen=True)
+        self.ki.bericht_erstellen("2026-11")
+        liste = json.loads(anfrage(f"{self.url}/api/ki/gesendet")[1])["liste"]
+        self.assertEqual(len(liste), len(self.dienst.anfragen))
+        erste, gesendet = liste[-1], self.dienst.anfragen[0]["koerper"]
+        self.assertEqual((erste["system"], erste["nutzer"]), (gesendet["system"], gesendet["messages"][0]["content"]))
+        self.assertEqual((erste["arten"], erste["fremd"], erste["ergebnis"], erste["modell"]),
+                         (["Ausgaben und Kategorien", "Einnahmen und Sparquote"], True, "beantwortet", "claude-opus-5-5"))
+        for _ in range(12):
+            self.ki.tipp_erstellen()
+        self.assertEqual(len(json.loads(anfrage(f"{self.url}/api/ki/gesendet")[1])["liste"]), 10)
+        self.assertEqual(anfrage(f"{self.url}/api/ki/gesendet/leeren", {})[0], 200)
+        self.assertEqual(json.loads(anfrage(f"{self.url}/api/ki/gesendet")[1])["liste"], [])
+
+    # ---------- Eigener Dienst ----------
+
+    def test_eigener_dienst_im_eigenen_netz(self):
+        self.eigen()
+        self.assertEqual(json.loads(anfrage(f"{self.url}/api/ki")[1])["eigen_lage"], "lokal")
+        self.ki.bericht_erstellen("2026-11")
+        k = self.dienst.anfragen[0]
+        self.assertEqual((k["pfad"], k["kopf"]["Authorization"], k["koerper"]["model"]), ("/v1/chat/completions", f"Bearer {self.KEY}", "test-modell"))
+        self.assertIn("GEHEIMDEPOT", self.dienst.gesendet())
+        self.assertEqual(buch.json_laden(ausgaben.BERICHTE, {})["2026-11"]["lokal"]["von"], "Eigener Dienst")
+        self.setzen({"eigen": {"adresse": self.dienst.url + "/v1/"}})
+        self.ki.tipp_erstellen()
+        self.assertEqual(self.dienst.anfragen[-1]["pfad"], "/v1/chat/completions")
+
+    def test_fremd_braucht_https_und_freigabe(self):
+        self.eigen()
+        self.fremd_machen()
+        self.assertTrue(self.a.plan("bericht").fremd)
+        self.assertEqual(self.a.plan("bericht").frei, frozenset())
+        with self.assertRaisesRegex(OSError, "https"):
+            self.ki.bericht_erstellen("2026-11")
+        self.assertEqual(self.dienst.anfragen, [])
+        code, roh = anfrage(f"{self.url}/api/ki/test", {"dienst": "eigen"})
+        self.assertEqual((code, "https" in roh, self.dienst.anfragen), (400, True, []))
+
+    def test_wechsel_nach_draussen_waehrend_der_arbeit(self):
+        """Der Name zeigt erst ins eigene Netz, dann nach draußen: nichts darf hinausgehen."""
+        self.eigen()
+        p = self.a.plan("bericht")
+        self.fremd_machen()
+        with self.assertRaisesRegex(OSError, "geändert"):
+            self.ki.frage("s", "GEHEIM", plan=p)
+        with self.assertRaisesRegex(OSError, "nicht mehr im eigenen Netz"):
+            self.a._post(self.dienst.url, "/x", {}, {}, 5, nur_lokal=True)
+        self.assertEqual(self.dienst.anfragen, [])
+
+    def test_was_als_eigenes_netz_gilt(self):
+        def zeigt_auf(*ips):
+            socket.getaddrinfo = lambda *a, **k: [(0, 0, 0, "", (ip, 80)) for ip in ips]
+            return self.a.lage("http://name.example")
+        for ip in ("127.0.0.1", "10.1.2.3", "172.30.32.1", "192.168.1.5", "::1", "fd00::1", "::ffff:192.168.1.5"):
+            self.assertEqual(zeigt_auf(ip), "lokal", ip)
+        for ip in ("8.8.8.8", "100.64.0.1", "169.254.169.254", "0.0.0.0", "172.32.0.1", "fe80::1", "2001:db8::1", "::ffff:8.8.8.8"):
+            self.assertEqual(zeigt_auf(ip), "fremd", ip)
+        self.assertEqual(zeigt_auf("127.0.0.1", "8.8.8.8"), "fremd")  # eine fremde Adresse reicht
+        self.assertEqual(zeigt_auf(), "unbekannt")
+
+    def test_neue_adresse_loescht_schluessel_und_freigaben(self):
+        self.eigen()
+        self.setzen({"freigabe": {"eigen": {"salden": True}}})
+        self.setzen({"eigen": {"modell": "anderes"}})
+        self.assertTrue(json.loads(anfrage(f"{self.url}/api/ki")[1])["schluessel"]["eigen"])
+        s = self.setzen({"eigen": {"adresse": "http://127.0.0.1:9"}, "freigabe": {"eigen": {"depot": True}}})
+        self.assertEqual((s["schluessel"]["eigen"], any(s["freigabe"]["eigen"].values())), (False, False))
+
+    # ---------- Fehler ----------
+
+    def test_weiterleitung_wird_nicht_gefolgt(self):
+        ziel = Dienst()
+        self.eigen()
+        for status in (301, 302, 307, 308):
+            self.dienst.status, self.dienst.kopf = status, {"Location": ziel.url + "/v1/chat/completions"}
+            with self.assertRaisesRegex(OSError, "leitet weiter"):
+                self.ki.tipp_erstellen()
+        self.assertEqual(ziel.anfragen, [])
+
+    def test_proxy_wird_nicht_benutzt(self):
+        proxy = Dienst()
+        for n in ("http_proxy", "HTTP_PROXY", "all_proxy"):
+            alt = os.environ.get(n)
+            os.environ[n] = proxy.url
+            self.addCleanup(lambda n=n, alt=alt: os.environ.__setitem__(n, alt) if alt is not None else os.environ.pop(n, None))
+        self.eigen()
+        self.ki.tipp_erstellen()
+        self.assertEqual((len(self.dienst.anfragen), proxy.anfragen), (1, []))
+
+    def test_fehler_ohne_ausweichen_und_ohne_schluessel(self):
+        self.claude()
+        self.ki.gesamt_erstellen()
+        alt = buch.json_laden(self.ki.GESAMT, {})
+        faelle = [(401, {"error": self.KEY}, "Schlüssel abgelehnt"), (404, {}, "nicht gefunden"), (429, {}, "zu viele"), (500, b"kaputt", "Fehler 500"),
+                  (200, b"kein json", "unerwartete"), (200, [], "unerwartete"), (200, {}, "unerwartete"), (200, {"stop_reason": "end_turn", "content": 5}, "unerwartete"),
+                  (200, {"stop_reason": "refusal", "content": []}, "abgelehnt"), (200, {"stop_reason": "max_tokens", "content": []}, "abgeschnitten")]
+        for status, antwort, text in faelle:
+            self.dienst.status, self.dienst.antwort = status, antwort
+            with self.assertRaisesRegex(OSError, text) as f:
+                self.ki.gesamt_erstellen()
+            self.assertNotIn(self.KEY, str(f.exception))
+        self.assertEqual((FalscheKI.anfragen, buch.json_laden(self.ki.GESAMT, {})), ([], alt))
+        self.eigen()
+        for antwort, text in ((b"{", "unerwartete"), ({"choices": []}, "unerwartete"), ({"choices": [{"message": {"content": None}}]}, "unerwartete"),
+                              ({"choices": [{"finish_reason": "length", "message": {"content": "x"}}]}, "abgeschnitten")):
+            self.dienst.status, self.dienst.antwort = 200, antwort
+            with self.assertRaisesRegex(OSError, text):
+                self.ki.gesamt_erstellen()
+        self.setzen({"eigen": {"adresse": "http://127.0.0.1:9"}})
+        with self.assertRaisesRegex(OSError, "nicht erreichbar"):
+            self.ki.gesamt_erstellen()
+        self.assertEqual(FalscheKI.anfragen, [])
+
+    def test_zeitlimit(self):
+        self.dienst.warten = 1.5
+        start = time.monotonic()
+        with self.assertRaisesRegex(OSError, "Zeitlimit"):
+            self.a._post(self.dienst.url, "/v1/messages", {}, {"messages": []}, 0.4, False)
+        self.assertLess(time.monotonic() - start, 1.2)
+
+    def test_aendern_waehrend_der_arbeit(self):
+        self.claude(einnahmen=True)
+        p = self.a.plan("bericht")
+        self.setzen({"freigabe": {"claude": {"einnahmen": False}}})
+        with self.assertRaisesRegex(OSError, "geändert"):
+            self.ki.frage("s", "n", plan=p)
+        p = self.a.Plan("bericht")  # lokal, inzwischen Claude
+        with self.assertRaisesRegex(OSError, "geändert"):
+            self.ki.frage("s", "n", plan=p)
+        self.assertEqual((self.dienst.anfragen, FalscheKI.anfragen), ([], []))
+
+    def test_verbindung_testen_ohne_finanzdaten(self):
+        self.claude()
+        self.assertEqual(anfrage(f"{self.url}/api/ki/test", {"dienst": "claude"})[0], 200)
+        self.assertEqual(self.dienst.anfragen[-1]["koerper"]["messages"], [{"role": "user", "content": "Antworte nur mit dem Wort OK."}])
+        self.eigen()
+        self.assertEqual(anfrage(f"{self.url}/api/ki/test", {"dienst": "eigen"})[0], 200)
+        self.assertEqual(len(self.dienst.anfragen[-1]["koerper"]["messages"]), 1)
+        self.assertEqual(anfrage(f"{self.url}/api/ki/test", {"dienst": "lokal"})[0], 200)
+        self.dienst.status = 401
+        code, roh = anfrage(f"{self.url}/api/ki/test", {"dienst": "claude"})
+        self.assertEqual((code, "Schlüssel abgelehnt" in roh), (400, True))
+        self.assertEqual(anfrage(f"{self.url}/api/ki/test", {"dienst": "x"})[0], 400)
+        self.assertFalse(self.a.GESENDET.exists())
+
+    # ---------- Schlüssel ----------
+
+    def test_schluessel_taucht_nirgends_auf(self):
+        import contextlib
+        import io
+        aus = io.StringIO()
+        with contextlib.redirect_stdout(aus), contextlib.redirect_stderr(aus):
+            self.claude()
+            self.eigen()
+            self.ki.tipp_erstellen()
+            self.dienst.status, self.dienst.antwort = 500, {"fehler": self.KEY}
+            anfrage(f"{self.url}/api/tagestipp/neu", {})
+            self.warten()
+            antworten = [anfrage(f"{self.url}/{p}")[1] for p in (
+                "", "api/ki", "api/ki/gesendet", "api/einstellungen", "api/analyse", "api/analyse?k=2026-11", "api/stand", "api/tagestipp", "api/bank",
+                "api/export", "api/daten/export", "api/bericht?k=gesamt")]
+            antworten.append(anfrage(f"{self.url}/api/ki", {"anbieter": "lokal"}, "PUT")[1])
+            antworten.append(anfrage(f"{self.url}/api/ki/schluessel", {"dienst": "claude", "schluessel": self.KEY}, "PUT")[1])
+        for roh in antworten + [aus.getvalue(), str(self.ki.zustand)]:
+            self.assertNotIn(self.KEY, roh)
+        for pfad in TMP.rglob("*"):
+            if pfad.is_file() and pfad != self.a.SCHLUESSEL:
+                self.assertNotIn(self.KEY.encode(), pfad.read_bytes(), pfad)
+        if os.name != "nt":
+            for pfad in (self.a.SCHLUESSEL, self.a.GESENDET):
+                self.assertEqual(pfad.stat().st_mode & 0o777, 0o600, pfad)
+        c = starten(ausgaben.Handler)
+        for pfad in ("/api/ki", "/api/ki/gesendet", "/werkzeug/ki"):
+            self.assertEqual(anfrage(f"{c}{pfad}", {})[0], 404)
+        # Löschen.
+        s = self.setzen({"dienst": "claude", "schluessel": None}, "api/ki/schluessel")
+        self.assertFalse(s["schluessel"]["claude"])
+        self.setzen({"anbieter": "claude"})
+        self.assertEqual(self.a.grund("bericht"), "Schlüssel für Claude fehlt")
+
+    @unittest.skipUnless(MIT_KRYPTO, "cryptography fehlt")
+    def test_schluessel_im_tresor_verschluesselt(self):
+        modus(True)
+        tresor.aktiv = True
+        self.addCleanup(lambda: (setattr(tresor, "aktiv", False), tresor.sperren()))
+        tresor.entsperren_mit(tresor.neuer_schluessel(), buch.DATA)
+        self.claude()
+        self.ki.tipp_erstellen()
+        for pfad in (self.a.SCHLUESSEL, self.a.GESENDET):
+            self.assertTrue(tresor.verschluesselt(pfad.read_bytes()))
+            if os.name != "nt":
+                self.assertEqual(pfad.stat().st_mode & 0o777, 0o600)
+        self.dienst.anfragen.clear()
+        tresor.alles_verschluesseln(buch.DATA)
+        tresor.sperren()
+        with self.assertRaises(buch.Gesperrt):
+            self.ki.tipp_erstellen()
+        self.assertEqual(anfrage(f"{self.url}/api/ki")[0], 423)
+        self.assertEqual(self.dienst.anfragen, [])
+
+    # ---------- Eingaben ----------
+
+    def test_ungueltiges_und_kaputte_datei(self):
+        self.setzen({"anbieter": "aus"})
+        davor = buch.json_laden(budget.EINSTELLUNGEN, {})
+        for kaputt in ({}, [], "x", {"fremd": 1}, {"anbieter": "x"}, {"anbieter": ["aus"]}, {"ausgeblendet": 1}, {"funktionen": {"x": {}}}, {"funktionen": {"tipp": {"start": "x"}}},
+                       {"funktionen": {"tipp": {"zeigen": 1}}}, {"funktionen": []}, {"claude": {"modell": "a b"}}, {"claude": {"modell": "x\r\ny"}}, {"claude": {"schluessel": "x"}},
+                       {"eigen": {"adresse": "ftp://x"}}, {"eigen": {"adresse": "http://nutzer:wort@x"}}, {"eigen": {"adresse": "http://x/?a=1"}},
+                       {"eigen": {"adresse": "http://x:99999"}}, {"eigen": {"adresse": "http://x\r\nHost: y"}}, {"eigen": {"adresse": 5}},
+                       {"freigabe": {"claude": {"x": True}}}, {"freigabe": {"claude": {"depot": 1}}}, {"freigabe": {"lokal": {}}}):
+            self.setzen(kaputt, erwartet=400)
+        for kaputt in ({"dienst": "lokal", "schluessel": "x" * 20}, {"dienst": "claude", "schluessel": "kurz"}, {"dienst": "claude", "schluessel": "mit leer zeichen"},
+                       {"dienst": "claude", "schluessel": "zeile\r\nHost: x"}, {"dienst": "claude", "schluessel": 5}):
+            self.setzen(kaputt, "api/ki/schluessel", 400)
+        self.assertEqual(buch.json_laden(budget.EINSTELLUNGEN, {}), davor)
+        for kaputt in ("x", 5, [], {"anbieter": 5, "funktionen": "x", "freigabe": {"claude": {"depot": "ja"}}, "eigen": {"adresse": "kaputt"}}):
+            buch.json_speichern(budget.EINSTELLUNGEN, {"ki_einstellungen": kaputt})
+            s = self.a.einstellungen()
+            self.assertEqual((s["anbieter"], s["eigen"]["adresse"], any(s["freigabe"]["claude"].values())), ("lokal", "", False), kaputt)
+            self.assertEqual(anfrage(f"{self.url}/api/ki")[0], 200)
+
+    def test_gemischt_je_aufgabe(self):
+        self.claude()
+        self.setzen({"anbieter": "lokal", "funktionen": {"tipp": {"anbieter": "claude"}}})
+        self.ki.gesamt_erstellen()
+        self.ki.tipp_erstellen()
+        self.assertEqual((len(FalscheKI.anfragen), len(self.dienst.anfragen)), (1, 1))
+        self.assertNotIn("GEHEIM", self.dienst.gesendet())
+        self.assertIn("GEHEIMDEPOT", FalscheKI.anfragen[0][1])
 
 
 class Tagestipp(Basis):
@@ -603,7 +1151,7 @@ class AddonOhneTresor(Basis):
     def test_startet_ohne_desktop_ordner(self):
         import subprocess
         with tempfile.TemporaryDirectory() as ziel:
-            for f in ("budget.py", "buch.py", "ausgaben.py", "bank.py", "csvdaten.py", "depot.py", "lokal_ki.py", "panel.html"):
+            for f in ("budget.py", "buch.py", "ausgaben.py", "bank.py", "csvdaten.py", "depot.py", "ki_anbieter.py", "lokal_ki.py", "panel.html"):
                 shutil.copy(Path(__file__).with_name(f), ziel)
             code = ("import budget, sys; s = budget.stand(); assert 'tresor' not in sys.modules; print(s['vermoegen'])")
             r = subprocess.run([sys.executable, "-B", "-c", code], cwd=ziel, capture_output=True, text=True,
@@ -1668,11 +2216,6 @@ class ClaudeDesktop(Basis):
 
 
 
-try:
-    import cryptography  # noqa: F401
-    MIT_KRYPTO = True
-except ImportError:
-    MIT_KRYPTO = False
 
 
 @unittest.skipUnless(MIT_KRYPTO, "cryptography fehlt (nur das Desktop-Programm verschlüsselt)")
