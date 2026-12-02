@@ -429,6 +429,44 @@ def kuchen_bauen(baum, gesamt):
 
 
 AUSBLENDBARE_REITER = ("analyse", "eintragen", "wiederkehrend", "depot")  # unter Einstellungen → Reiter
+GERAETE = ("laptop", "handy")  # je Gerät eine eigene Anordnung
+
+
+def _anordnung(roh):
+    """Eine gespeicherte Anordnung, auf das Erlaubte gekürzt; None, wenn sie kaputt ist (dann gilt die Vorgabe).
+
+    Welche Reiter und Karten es gibt, weiß nur das Panel: Unbekanntes übergeht es, Neues zeigt es von selbst."""
+    def kennungen(liste):
+        if not isinstance(liste, list) or len(liste) > 100 or any(
+                not isinstance(x, str) or not re.fullmatch(r"[a-z0-9_-]{1,40}", x) for x in liste):
+            raise ValueError
+        return list(dict.fromkeys(liste))
+
+    def zahl(x, hoechstens):
+        if isinstance(x, bool) or not isinstance(x, int) or not 1 <= x <= hoechstens:
+            raise ValueError
+        return x
+    try:
+        karten = roh["karten"]
+        if not isinstance(karten, list) or len(karten) > 100:
+            raise ValueError
+        aus = {"reiter": kennungen(roh["reiter"]), "reiter_weg": kennungen(roh["reiter_weg"]),
+               "karten": [{"id": kennungen([k["id"]])[0], "b": zahl(k["b"], 12), "h": zahl(k["h"], 60)} for k in karten],
+               "karten_weg": kennungen(roh["karten_weg"]), "start": kennungen([roh["start"]])[0] if roh.get("start") else ""}
+        if len({k["id"] for k in aus["karten"]}) != len(karten):
+            raise ValueError
+    except (KeyError, TypeError, ValueError):
+        return None
+    aus["reiter_weg"] = [x for x in aus["reiter_weg"] if x != "einstellungen"]  # nie ausblendbar
+    return aus
+
+
+def oberflaeche(e=None):
+    e = json_laden(EINSTELLUNGEN, {}) if e is None else e
+    roh = e.get("oberflaeche")
+    return {g: _anordnung(roh.get(g)) if isinstance(roh, dict) and roh.get(g) else None for g in GERAETE}
+
+
 FIX_VORGABE = ("Wohnen", "Abos", "Versicherungen & Gebühren")  # Kategorienamen, die ohne Einstellung als fest zählen
 
 
@@ -732,7 +770,7 @@ class Handler(BaseHTTPRequestHandler):
         if pfad == "/api/bericht":
             return self.antwort(200, bericht(q.get("k", ["gesamt"])[0]))
         if pfad == "/api/einstellungen":
-            return self.antwort(200, {**json_laden(EINSTELLUNGEN, {}), **design(), "ki": lokal_ki.an(),
+            return self.antwort(200, {**json_laden(EINSTELLUNGEN, {}), **design(), "ki": lokal_ki.an(), "oberflaeche": oberflaeche(),
                                       "fix_kategorien": sorted(fix_kategorien(buch.lesen()[0])) if buch.vorhanden() else []})
         if pfad == "/api/analyse":
             return self.antwort(200, analyse(q.get("k", ["gesamt"])[0]))
@@ -882,6 +920,20 @@ class Handler(BaseHTTPRequestHandler):
                 neu["fix_kategorien"] = sorted(set(fix))
             json_speichern(EINSTELLUNGEN, neu)
             return self.antwort(200, {"budgets": budgets})
+        if pfad == "/api/einstellungen" and "oberflaeche" in daten:
+            # Anordnung eines Geräts speichern (wert leer: zurück zur Vorgabe). Nur Anzeige, nie Daten oder Rechte.
+            neu = daten["oberflaeche"]
+            if not isinstance(neu, dict) or neu.get("geraet") not in GERAETE:
+                return self.fehler(400, "Unbekanntes Gerät")
+            wert = _anordnung(neu["wert"]) if neu.get("wert") else None
+            if neu.get("wert") and wert is None:
+                return self.fehler(400, "Ungültige Anordnung")
+            with lock:
+                e = json_laden(EINSTELLUNGEN, {})
+                alle = {**oberflaeche(e), neu["geraet"]: wert}
+                e["oberflaeche"] = {g: w for g, w in alle.items() if w}
+                json_speichern(EINSTELLUNGEN, e)
+            return self.antwort(200, {"oberflaeche": alle})
         if pfad == "/api/einstellungen" and "reiter_aus" in daten:
             # Ausgeblendete Reiter (nur Anzeige, die Funktionen bleiben). Liste leer = alle sichtbar.
             aus = daten["reiter_aus"]

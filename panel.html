@@ -387,6 +387,47 @@
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; animation-delay: 0s !important; transition-duration: 0.01ms !important; }
   }
+  /* Eigene Anordnung der Übersicht: Raster mit 12 Spalten (Handy 2) und Zeilen zu 40 px, Größe je Karte in --b und --h. */
+  .board.dash { display: grid; gap: 12px; grid-template-areas: none; grid-template-rows: none; grid-auto-rows: 40px; grid-auto-flow: row dense;
+    grid-template-columns: repeat(var(--spalten, 12), minmax(0, 1fr)); }
+  .board.dash:has(> #vorschlaege:not([hidden])) { grid-template-rows: auto; }
+  .board.dash > .spalte { display: contents; }
+  .board.dash > #vorschlaege { grid-column: 1 / -1 !important; grid-row: 1 !important; order: -1; margin: 0; }
+  .board.dash [data-karte] { grid-row: span var(--h) !important; grid-column: span var(--b) !important; margin: 0; min-height: 0; overflow: auto;
+    display: flex; flex-direction: column; position: relative; }
+  .board.dash [data-karte].tageskosten { display: grid; }
+  .board.dash [data-karte].karte-weg { display: none; }
+  .board.dash .fuell { flex: 1 1 0; min-height: 140px; }
+  .board.dash .feldkarte { height: auto; }
+  .board.dash #bFluss > svg { max-height: calc(100% - 26px); }
+  .board.dash .kacheln { grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); }
+  .board.dash.alles-weg::after { content: "Alle Karten sind entfernt. Mit ✎ holst du sie zurück."; grid-column: 1 / -1; color: var(--muted); }
+  #uiStift { padding: 5px 9px; }
+  /* Bearbeiten */
+  #uiLeiste { position: sticky; top: 0; z-index: 12; border-color: var(--accent); }
+  #uiLeiste .aktionen { margin: 0; align-items: center; }
+  #uiLeiste select { width: auto; flex: 0 1 260px; min-width: 0; }
+  @media (max-width: 700px) { #uiLeiste select { flex: 1 1 40%; } #uiHinweis { display: none; } }
+  html.bearbeiten .board { user-select: none; -webkit-user-select: none; }
+  #uiLeiste .ui-luecke { flex: 1; }
+  #uiReiterWerk { margin-top: 8px !important; }
+  html.bearbeiten .reiter [data-t] { outline: 1px dashed var(--muted); outline-offset: -2px; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
+  html.bearbeiten .reiter [data-t].gewaehlt { outline: 2px solid var(--accent); }
+  html.bearbeiten #uiStift { display: none; }
+  html.bearbeiten .board [data-karte] { overflow: hidden; }
+  .ui-werk { position: absolute; inset: 0; z-index: 3; border-radius: inherit; outline: 2px dashed var(--accent); outline-offset: -2px;
+    background: color-mix(in srgb, var(--bg) 35%, transparent); display: flex; flex-direction: column; justify-content: space-between; user-select: none; -webkit-user-select: none; }
+  .ui-werk > div { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; padding: 6px; background: color-mix(in srgb, var(--card) 88%, transparent); }
+  .ui-werk button { padding: 2px 9px; min-width: 32px; min-height: 30px; background: var(--card); }
+  .ui-werk .griff { cursor: grab; touch-action: none; flex: 1; text-align: left; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ui-werk .ecke { position: absolute; right: 0; bottom: 0; width: 34px; height: 34px; padding: 0; cursor: nwse-resize; touch-action: none; }
+  .ui-werk .unten { padding-right: 42px; }
+  [data-karte].zieht { opacity: 0.6; }
+  [data-karte].zieht .ui-werk { outline-style: solid; }
+  /* Handy: Stift als kleiner Knopf unten rechts, nur in der Übersicht (sonst bräuchte er eine eigene Zeile). */
+  @media (max-width: 700px) { .reiter #uiStift { position: fixed; right: 12px; bottom: 12px; z-index: 11; width: 42px; height: 42px; border-radius: 50%; opacity: 0.85; font-size: 1rem; }
+    html:has([data-seite="uebersicht"][hidden]) #uiStift { display: none; } }
+  @media (max-width: 700px) { .board.dash { gap: 10px; } .ui-werk button { min-height: 34px; } }
   #toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 8px 14px; border-radius: 8px; z-index: 30; max-width: 90vw; }
 </style>
 </head>
@@ -428,34 +469,52 @@
       <button role="tab" data-t="depot" data-ausblendbar>Depot</button>
       <button role="tab" data-t="bank" id="bankReiter">Bank</button>
       <button role="tab" data-t="einstellungen">Einstellungen</button>
+      <button type="button" id="uiStift" title="Oberfläche bearbeiten" aria-label="Oberfläche bearbeiten">✎</button>
     </nav>
+    <div id="uiLeiste" class="card" hidden role="toolbar" aria-label="Oberfläche bearbeiten">
+      <div class="aktionen">
+        <select id="uiKartePlus" aria-label="Karte hinzufügen"></select>
+        <select id="uiReiterPlus" aria-label="Reiter hinzufügen"></select>
+        <span class="ui-luecke"></span>
+        <button type="button" class="primaer" id="uiFertig">Fertig</button>
+        <button type="button" id="uiAbbrechen">Abbrechen</button>
+        <button type="button" id="uiZurueck">Zurücksetzen</button>
+      </div>
+      <div class="aktionen" id="uiReiterWerk" hidden>
+        <b id="uiReiterName"></b>
+        <button type="button" data-tat="vor" aria-label="Reiter nach links">◀</button>
+        <button type="button" data-tat="nach" aria-label="Reiter nach rechts">▶</button>
+        <button type="button" data-tat="weg">Entfernen</button>
+      </div>
+      <p class="gedaempft" style="margin:8px 0 0" id="uiHinweis"></p>
+    </div>
 
     <div data-seite="uebersicht" class="board">
       <section class="card" id="vorschlaege" hidden style="grid-area:vor"></section>
-      <section class="card" style="grid-area:zeit">
+      <section data-karte="zeit" class="card" style="grid-area:zeit">
         <div class="kopf" style="margin-bottom:8px"><h2 id="monatTitel"></h2><select id="monat" aria-label="Zeitraum"></select></div>
         <div class="kacheln" id="kacheln"></div>
       </section>
-      <section class="card tageskosten" style="grid-area:protag" id="bTageskosten"></section>
-      <section class="card fluss" style="grid-area:fluss"><h2>Geldfluss</h2>
+      <section data-karte="protag" class="card tageskosten" style="grid-area:protag" id="bTageskosten"></section>
+      <section data-karte="fluss" class="card fluss" style="grid-area:fluss"><h2>Geldfluss</h2>
         <p class="gedaempft" style="margin:0 0 6px" id="bFlussHinweis"></p>
         <div id="bFluss" class="fuell"></div>
       </section>
-      <section class="card" style="grid-area:kat">
+      <section data-karte="kat" class="card" style="grid-area:kat">
         <div class="kopf" style="margin-bottom:8px"><h2>Ausgaben nach Kategorie</h2>
           <div class="umschalter" id="katModus" role="group" aria-label="Beträge"><button type="button" data-modus="monat">pro Monat</button><button type="button" data-modus="tag">pro Tag</button></div></div>
         <div class="legende" id="legende"></div>
         <div id="kategorien"></div>
       </section>
-      <section class="card" style="grid-area:kuchen"><h2>Wofür das Geld hinging</h2>
+      <section data-karte="kuchen" class="card" style="grid-area:kuchen"><h2>Wofür das Geld hinging</h2>
         <div class="legende" id="bKarteLegende"></div>
         <div id="bKarte" class="feldkarte fuell"></div>
       </section>
-      <section class="card" style="grid-area:verlauf"><h2 id="bVerlaufTitel"></h2><div class="legende" id="bVerlaufLegende"></div><div id="bVerlauf" class="fuell"></div></section>
-      <section class="card" style="grid-area:trend"><h2 id="bTrendTitel"></h2><div class="legende" id="bTrendLegende"></div><div id="bTrend" class="fuell"></div></section>
+      <section data-karte="verlauf" class="card" style="grid-area:verlauf"><h2 id="bVerlaufTitel"></h2><div class="legende" id="bVerlaufLegende"></div><div id="bVerlauf" class="fuell"></div></section>
+      <section data-karte="trend" class="card" style="grid-area:trend"><h2 id="bTrendTitel"></h2><div class="legende" id="bTrendLegende"></div><div id="bTrend" class="fuell"></div></section>
       <div class="spalte" style="grid-area:seite">
-        <section class="card" id="bSparenKarte" hidden><h2 id="bSparenTitel"></h2><div id="bSparen"></div><p class="gedaempft" id="bSparenQuelle" style="margin:6px 0 0"></p></section>
-        <section class="card"><h2>Größte Posten</h2><table id="bPosten"></table></section>
+        <section data-karte="sparen" class="card" id="bSparenKarte" hidden><h2 id="bSparenTitel"></h2><div id="bSparen"></div><p class="gedaempft" id="bSparenQuelle" style="margin:6px 0 0"></p></section>
+        <section data-karte="posten" class="card"><h2>Größte Posten</h2><table id="bPosten"></table></section>
       </div>
     </div>
 
@@ -696,9 +755,10 @@
         </form>
       </section>
       <section class="card">
-        <h2>Reiter</h2>
-        <p class="gedaempft" style="margin:0 0 8px">Ausgeblendete Reiter sind nur versteckt: Daten und Funktionen bleiben, Haken setzen blendet sie wieder ein.</p>
-        <form id="reiterForm" class="aktionen"></form>
+        <h2>Oberfläche</h2>
+        <p class="gedaempft" style="margin:0 0 8px">Reiter und Karten der Übersicht verschieben, in der Größe ändern, entfernen und wieder holen. Entfernt wird nur die Anzeige, Daten und Funktionen bleiben. Laptop und Handy haben je eine eigene Anordnung; du änderst die für dieses Gerät.</p>
+        <div class="aktionen" style="align-items:end"><button type="button" class="primaer" id="uiOeffnen">✎ Oberfläche bearbeiten</button>
+          <label>Startreiter<select id="uiStart"></select></label></div>
       </section>
       <section class="card">
         <h2>Sparziel</h2>
@@ -752,6 +812,7 @@ const ZAHL = ["BANK", "CASH", "CREDIT"];
 const RHYTHMUS = { 1: "monatlich", 2: "alle 2 Monate", 3: "vierteljährlich", 6: "halbjährlich", 12: "jährlich" };
 
 let buchKat = "", buchZeilen = [], buchTag = "";
+let uiEntwurf = null;  // Anordnung, die gerade bearbeitet wird
 let katModus = localStorage.getItem("budget-katModus") === "tag" ? "tag" : "monat";
 let konten = [], sparziel = null, aktMonat = null, buchMonat = null, bearbeite = null, wBearbeite = null, wListe = [];
 
@@ -784,11 +845,12 @@ function toast(text) {
 const sicher = (f) => async (...a) => { try { return await f(...a); } catch (e) { toast(e.message); } };
 
 function zeige(name) {
+  if (uiEntwurf && name !== "uebersicht") return;  // beim Bearbeiten bleibt die Übersicht offen
   const vorher = $("[data-seite]:not([hidden])");
   $$("[data-seite]").forEach((s) => s.hidden = s.dataset.seite !== name);
   const neu = $(`[data-seite="${name}"]`);
   if (neu && neu !== vorher) { neu.classList.remove("auftritt"); void neu.offsetWidth; neu.classList.add("auftritt"); }
-  $$(".reiter button").forEach((b) => b.setAttribute("aria-selected", b.dataset.t === name));
+  $$(".reiter [data-t]").forEach((b) => b.setAttribute("aria-selected", b.dataset.t === name));
   if (name === "wiederkehrend") wLaden();
   if (name === "uebersicht" && bAktuell) berichtZeichnen(bAktuell);
   if (name === "buchungen") ladeBuchungen();
@@ -1227,7 +1289,7 @@ function tabelle(kopf, zeilen) {
   return `<details class="tabelle"><summary>Als Tabelle</summary><table><tr>${kopf.map((k, i) => `<th${i ? ' class="zahl"' : ""}>${esc(k)}</th>`).join("")}</tr>`
     + zeilen.map((z) => `<tr>${z.map((w, i) => `<td${i ? ' class="zahl"' : ""}>${esc(w)}</td>`).join("")}</tr>`).join("") + "</table></details>";
 }
-const BOARD = () => matchMedia("(min-width: 1280px)").matches;
+const BOARD = () => matchMedia("(min-width: 1280px)").matches || $(".board").classList.contains("dash");
 // Diagrammhöhe: im Board so hoch wie die Karte (minus „Als Tabelle“), sonst fest.
 const hoeheFuer = (ziel, standard) => BOARD() && $(ziel).clientHeight > 120 ? Math.max(120, $(ziel).clientHeight - 30) : standard;
 function flaeche(ziel, hoehe) {
@@ -2193,7 +2255,7 @@ const einstellungenLaden = sicher(async () => {
   const e = await api("api/einstellungen");
   designZeigen(e.design, e.farben);
   modusZeigen(e.modus);
-  reiterAnwenden(e.reiter_aus);
+  uiUebernehmen(e);
   $("#zBetrag").value = e.sparziel ? eingabe(e.sparziel) : "";
   $("#zDatum").value = e.sparziel_datum || "";
   // Budgets: je Ausgabenkategorie ein Feld, Ø der Kategorie als Platzhalter.
@@ -2341,21 +2403,331 @@ const kontoZeigen = sicher(async (filter) => {
 });
 klick("#kontoKacheln", (d) => kontoZeigen(d.filter));
 klick("#konten", (d) => kontoZeigen(d.filter));
-$$(".reiter button").forEach((b) => b.onclick = () => zeige(b.dataset.t));
-// Ausblendbare Reiter (siehe Kommentar an der Reiterleiste). Ohne Einstellung: in der Desktop-App aus, sonst alle an.
-// Analyse lässt sich nur in der Desktop-App ausblenden, in Home Assistant bleibt sie immer sichtbar.
-const AUSBLENDBAR = $$(".reiter [data-ausblendbar]").map((b) => b.dataset.t).filter((t) => window.BUDGET_DESKTOP || t !== "analyse");
-let reiterAus = [];
-function reiterAnwenden(aus) {
-  reiterAus = aus ?? (window.BUDGET_DESKTOP ? AUSBLENDBAR : []);
-  $$(".reiter [data-ausblendbar]").forEach((b) => b.hidden = AUSBLENDBAR.includes(b.dataset.t) && reiterAus.includes(b.dataset.t));
-  $("#reiterForm").innerHTML = AUSBLENDBAR.map((t) => `<label style="display:inline-flex;gap:6px;align-items:center;margin-right:14px"><input type="checkbox" style="width:auto;margin:0" data-reiter="${t}"${reiterAus.includes(t) ? "" : " checked"}>${esc($(`.reiter [data-t="${t}"]`).textContent)}</label>`).join("");
+$$(".reiter [data-t]").forEach((b) => b.onclick = () => zeige(b.dataset.t));
+// ---------- Oberfläche: Reiter und Karten anordnen ----------
+// Gespeichert je Gerät (einstellungen.json → oberflaeche). Ohne eigene Anordnung gilt das feste Board.
+// Nur Anzeige: Daten, Rechte und die Sperre hängen nie daran.
+const HANDY = matchMedia("(max-width: 700px)");
+const geraet = () => (HANDY.matches ? "handy" : "laptop");
+const spalten = () => (HANDY.matches ? 2 : 12);
+const REITER = $$(".reiter [data-t]").map((b) => b.dataset.t);
+const REITER_NAME = Object.fromEntries($$(".reiter [data-t]").map((b) => [b.dataset.t, b.textContent.trim()]));
+const ZEITREITER = ["tage", "uebersicht", "jahr"];
+const AUSBLENDBAR = $$(".reiter [data-ausblendbar]").map((b) => b.dataset.t);
+// Größen in Rasterschritten [Breite, Höhe]: Vorgabe und Mindestgröße für Laptop (12 Spalten) und Handy (2 Spalten).
+const KARTEN = [
+  { id: "zeit", name: "Zeitraum und Kacheln", laptop: [12, 4, 4, 3], handy: [2, 6, 1, 3] },
+  { id: "protag", name: "Was dich ein Tag kostet", laptop: [12, 5, 4, 4], handy: [2, 9, 2, 5] },
+  { id: "fluss", name: "Geldfluss", laptop: [6, 11, 4, 6], handy: [2, 9, 2, 6] },
+  { id: "kat", name: "Ausgaben nach Kategorie", laptop: [6, 11, 3, 4], handy: [2, 9, 2, 4] },
+  { id: "kuchen", name: "Wofür das Geld hinging", laptop: [3, 8, 3, 5], handy: [2, 8, 2, 5] },
+  { id: "verlauf", name: "Monatsverlauf", laptop: [3, 8, 3, 5], handy: [2, 7, 2, 5] },
+  { id: "trend", name: "Trend", laptop: [3, 8, 3, 5], handy: [2, 7, 2, 5] },
+  { id: "sparen", name: "Sparpotenzial", laptop: [3, 4, 2, 3], handy: [2, 5, 1, 3] },
+  { id: "posten", name: "Größte Posten", laptop: [3, 8, 2, 3], handy: [2, 7, 1, 3] },
+];
+const karteInfo = (id) => KARTEN.find((k) => k.id === id);
+const karteEl = (id) => $(`.board [data-karte="${id}"]`);
+let uiGespeichert = { laptop: null, handy: null }, uiReiterAus = null, uiGewaehlt = "", uiGeraet = "";
+
+const klemme = (w, von, bis) => Math.max(von, Math.min(bis, w));
+// Neues an die Stelle, an der es in der Vorgabe steht (hinter dem letzten Vorgänger, den es schon gibt).
+function einfuegen(liste, vorgabe, id, hole = (x) => x) {
+  const i = vorgabe.indexOf(id);
+  for (let j = i - 1; j >= 0; j--) {
+    const da = liste.findIndex((x) => hole(x) === vorgabe[j]);
+    if (da >= 0) return da + 1;
+  }
+  return 0;
 }
-$("#reiterForm").onchange = sicher(async () => {
-  const aus = [...$$("#reiterForm [data-reiter]").filter((i) => !i.checked).map((i) => i.dataset.reiter), ...reiterAus.filter((t) => !AUSBLENDBAR.includes(t))];
-  await api("api/einstellungen", json("PUT", { reiter_aus: aus }));
-  reiterAnwenden(aus);
+// Fertige Anordnung für ein Gerät: Unbekanntes fällt weg, Neues kommt dazu, Größen passen ins Raster.
+function uiAnordnung(g = geraet(), roh = uiGespeichert[g]) {
+  const breit = g === "handy" ? 2 : 12, kids = KARTEN.map((k) => k.id);
+  const a = roh && Array.isArray(roh.reiter) && Array.isArray(roh.karten) ? roh : null;
+  const grund = uiReiterAus ?? (window.BUDGET_DESKTOP ? AUSBLENDBAR : []);
+  const weg = new Set((a ? a.reiter_weg || [] : grund).filter((x) => x !== "einstellungen"));
+  const reiter = a ? [...new Set(a.reiter)].filter((x) => REITER.includes(x)) : [...REITER];
+  for (const t of REITER) if (!reiter.includes(t)) reiter.splice(einfuegen(reiter, REITER, t), 0, t);
+  const kartenWeg = new Set(a ? (a.karten_weg || []).filter((x) => kids.includes(x)) : []);
+  const masse = (k, b, h) => {
+    const [vb, vh, mb, mh] = karteInfo(k)[g];
+    return { id: k, b: klemme(Number.isInteger(b) ? b : vb, mb, breit), h: klemme(Number.isInteger(h) ? h : vh, mh, 60) };
+  };
+  const karten = a ? a.karten.filter((k) => k && kids.includes(k.id)).map((k) => masse(k.id, k.b, k.h)) : kids.map((k) => masse(k));
+  for (const k of kids) if (!karten.some((x) => x.id === k)) karten.splice(einfuegen(karten, kids, k, (x) => x.id), 0, masse(k));
+  return { reiter, reiterWeg: weg, karten, kartenWeg, start: a?.start || "", eigen: !!a };
+}
+const uiSichtbar = (a, t) => t === "einstellungen" || !a.reiterWeg.has(t) && !(window.BUDGET_DESKTOP && t === "bank");
+function uiStartreiter() {
+  const a = uiAnordnung();
+  if (REITER.includes(a.start) && uiSichtbar(a, a.start)) return a.start;
+  return uiSichtbar(a, "uebersicht") ? "uebersicht" : a.reiter.find((t) => uiSichtbar(a, t));
+}
+function uiAnwenden() {
+  const a = uiEntwurf || uiAnordnung(), nav = $("nav.reiter"), board = $(".board");
+  // Reiter: Knöpfe umhängen, Tage/Monat/Jahr als Block, solange sie nebeneinander stehen.
+  const ende = $("#uiStift");
+  const knopf = Object.fromEntries(REITER.map((t) => [t, $(`.reiter [data-t="${t}"]`)]));
+  const alteGruppen = [...nav.querySelectorAll(".reiter-gruppe")];
+  let gruppe = null;
+  for (const t of a.reiter) {
+    const sichtbar = uiSichtbar(a, t);
+    knopf[t].hidden = !sichtbar;
+    if (ZEITREITER.includes(t) && sichtbar) {
+      if (!gruppe) {
+        gruppe = document.createElement("span");
+        gruppe.className = "reiter-gruppe"; gruppe.setAttribute("role", "group"); gruppe.setAttribute("aria-label", "Übersicht");
+        nav.insertBefore(gruppe, ende);
+      }
+      gruppe.append(knopf[t]);
+    } else {
+      if (sichtbar) gruppe = null;
+      nav.insertBefore(knopf[t], ende);
+    }
+    knopf[t].classList.toggle("gewaehlt", !!uiEntwurf && t === uiGewaehlt);
+  }
+  alteGruppen.forEach((x) => x.remove());
+  // Karten
+  const eigen = !!uiEntwurf || a.eigen;
+  board.classList.toggle("dash", eigen);
+  board.style.setProperty("--spalten", spalten());
+  const schmal = !HANDY.matches && innerWidth < 1280;  // kleine Laptopfenster: höchstens zwei Karten nebeneinander
+  a.karten.forEach((k, i) => {
+    const el = karteEl(k.id);
+    el.classList.toggle("karte-weg", eigen && a.kartenWeg.has(k.id));
+    el.style.order = eigen ? i + 1 : "";
+    if (eigen) { el.style.setProperty("--b", schmal ? Math.max(6, k.b) : k.b); el.style.setProperty("--h", k.h); }
+    else { el.style.removeProperty("--b"); el.style.removeProperty("--h"); }
+  });
+  board.classList.toggle("alles-weg", eigen && a.karten.every((k) => a.kartenWeg.has(k.id)));
+}
+function uiZeichnen() { if (bAktuell && !$('[data-seite="uebersicht"]').hidden) berichtZeichnen(bAktuell); uiLeereZeigen(); }
+// Beim Bearbeiten auch Karten zeigen, die gerade keinen Inhalt haben.
+function uiLeereZeigen() {
+  if (!uiEntwurf) return;
+  const s = karteEl("sparen");
+  if (s.hidden) { s.hidden = false; $("#bSparenTitel").textContent = "Sparpotenzial (gerade leer)"; }
+}
+function uiUebernehmen(e) {
+  if (uiEntwurf) return;
+  const o = e.oberflaeche || {};
+  uiGespeichert = { laptop: o.laptop || null, handy: o.handy || null };
+  uiReiterAus = Array.isArray(e.reiter_aus) ? e.reiter_aus : null;
+  uiAnwenden();
+  uiStartWahl();
+}
+function uiStartWahl() {
+  const a = uiAnordnung();
+  $("#uiStart").innerHTML = a.reiter.filter((t) => uiSichtbar(a, t)).map((t) => `<option value="${t}">${esc(REITER_NAME[t])}</option>`).join("");
+  $("#uiStart").value = uiStartreiter();
+}
+const uiAlsWert = (a) => ({ reiter: a.reiter, reiter_weg: [...a.reiterWeg], karten: a.karten, karten_weg: [...a.kartenWeg], start: a.start });
+async function uiSpeichern(g, wert) {
+  const r = await api("api/einstellungen", json("PUT", { oberflaeche: { geraet: g, wert } }));
+  uiGespeichert = { laptop: r.oberflaeche.laptop || null, handy: r.oberflaeche.handy || null };
+}
+$("#uiStart").onchange = sicher(async (e) => {
+  await uiSpeichern(geraet(), uiAlsWert({ ...uiAnordnung(), start: e.target.value }));
+  uiAnwenden();
+  toast("Gespeichert");
 });
+
+// ---------- Bearbeiten ----------
+function uiStarten() {
+  if (uiEntwurf) return;
+  zeige("uebersicht");
+  uiEntwurf = uiAnordnung(); uiGeraet = geraet(); uiGewaehlt = "";
+  uiEntwurf.urstand = JSON.stringify(uiAlsWert(uiEntwurf));
+  getSelection()?.removeAllRanges();
+  document.documentElement.classList.add("bearbeiten");
+  for (const k of KARTEN) karteEl(k.id).append(uiWerkzeug(k));
+  $("#uiLeiste").hidden = false;
+  uiNeu(true);
+  $("#uiFertig").focus({ preventScroll: true });
+}
+function uiBeenden() {
+  uiEntwurf = null;
+  document.documentElement.classList.remove("bearbeiten");
+  $$(".ui-werk").forEach((x) => x.remove());
+  $("#uiLeiste").hidden = true;
+  uiAnwenden(); uiStartWahl(); uiZeichnen();
+}
+function uiNeu(zeichnen = false) {
+  uiAnwenden();
+  const a = uiEntwurf, weg = (l) => l.map(([w, n]) => `<option value="${w}">${esc(n)}</option>`).join("");
+  const kw = a.karten.filter((k) => a.kartenWeg.has(k.id)), rw = a.reiter.filter((t) => !uiSichtbar(a, t) && a.reiterWeg.has(t));
+  $("#uiKartePlus").innerHTML = `<option value="">+ Karte hinzufügen${kw.length ? "" : " (alle da)"}</option>` + weg(kw.map((k) => [k.id, karteInfo(k.id).name]));
+  $("#uiKartePlus").disabled = !kw.length;
+  $("#uiReiterPlus").innerHTML = `<option value="">+ Reiter hinzufügen${rw.length ? "" : " (alle da)"}</option>` + weg(rw.map((t) => [t, REITER_NAME[t]]));
+  $("#uiReiterPlus").disabled = !rw.length;
+  $("#uiReiterWerk").hidden = !uiGewaehlt;
+  $("#uiReiterName").textContent = uiGewaehlt ? `Reiter „${REITER_NAME[uiGewaehlt]}“:` : "";
+  $('#uiReiterWerk [data-tat="weg"]').disabled = uiGewaehlt === "einstellungen";
+  $("#uiHinweis").textContent = `Anordnung für ${uiGeraet === "handy" ? "das Handy" : "den Laptop"}. Karten am Namen ziehen, an der Ecke ↘ die Größe ändern. Reiter ziehen oder antippen. Tastatur: Pfeiltasten verschieben, mit Umschalt ändern sie die Größe.`;
+  if (zeichnen) uiZeichnen();
+}
+function uiWerkzeug(k) {
+  const w = document.createElement("div");
+  w.className = "ui-werk"; w.dataset.werk = k.id;
+  w.innerHTML = `<div><button type="button" class="griff" aria-label="${esc(k.name)} verschieben: Pfeiltasten, mit Umschalt Größe ändern">⠿ ${esc(k.name)}</button>
+      <button type="button" data-tat="weg" aria-label="${esc(k.name)} entfernen" title="Entfernen">✕</button></div>
+    <div class="unten"><button type="button" data-tat="vor" aria-label="${esc(k.name)} nach vorn" title="Nach vorn">◀</button><button type="button" data-tat="nach" aria-label="${esc(k.name)} nach hinten" title="Nach hinten">▶</button>
+      <button type="button" data-tat="schmaler" aria-label="${esc(k.name)} schmaler" title="Schmaler">↔−</button><button type="button" data-tat="breiter" aria-label="${esc(k.name)} breiter" title="Breiter">↔+</button>
+      <button type="button" data-tat="niedriger" aria-label="${esc(k.name)} niedriger" title="Niedriger">↕−</button><button type="button" data-tat="hoeher" aria-label="${esc(k.name)} höher" title="Höher">↕+</button></div>
+    <button type="button" class="ecke" tabindex="-1" aria-hidden="true">↘</button>`;
+  w.addEventListener("click", (e) => { const b = e.target.closest("[data-tat]"); if (b) uiTat(k.id, b.dataset.tat); e.stopPropagation(); });
+  w.querySelector(".griff").addEventListener("keydown", (e) => {
+    const tat = (e.shiftKey ? { ArrowLeft: "schmaler", ArrowRight: "breiter", ArrowUp: "niedriger", ArrowDown: "hoeher" }
+      : { ArrowLeft: "vor", ArrowUp: "vor", ArrowRight: "nach", ArrowDown: "nach" })[e.key] || (e.key === "Delete" ? "weg" : "");
+    if (tat) { e.preventDefault(); uiTat(k.id, tat); }
+  });
+  // Maus: überall auf der Karte greifen. Touch: nur am Namen, damit Wischen über die Karte weiter scrollt.
+  w.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || e.target.closest(".ecke, [data-tat]")) return;
+    if (e.pointerType !== "mouse" && !e.target.closest(".griff")) return;
+    uiZiehen(e, karteEl(k.id), (x, y) => uiUnterKarte(x, y, k.id), (ziel) => uiVersetzen(uiEntwurf.karten, k.id, ziel, (x) => x.id));
+  });
+  w.querySelector(".ecke").addEventListener("pointerdown", (e) => uiGroesse(e, k.id));
+  return w;
+}
+function uiMasse(k, b, h) {
+  const [, , mb, mh] = karteInfo(k.id)[uiGeraet];
+  k.b = klemme(b, mb, uiGeraet === "handy" ? 2 : 12); k.h = klemme(h, mh, 60);
+}
+// Auf den sichtbaren Nachbarn springen, entfernte Karten oder Reiter werden übersprungen.
+function uiSchritt(liste, i, richtung, sichtbar) {
+  let j = i + richtung;
+  while (j >= 0 && j < liste.length && !sichtbar(liste[j])) j += richtung;
+  if (j < 0 || j >= liste.length) return;
+  const [x] = liste.splice(i, 1);
+  liste.splice(j, 0, x);
+}
+function uiTat(id, tat) {
+  const a = uiEntwurf;
+  if (!a) return;
+  const i = a.karten.findIndex((k) => k.id === id), k = a.karten[i];
+  if (tat === "weg") a.kartenWeg.add(id);
+  else if (tat === "vor" || tat === "nach") uiSchritt(a.karten, i, tat === "vor" ? -1 : 1, (x) => !a.kartenWeg.has(x.id));
+  else uiMasse(k, k.b + ({ schmaler: -1, breiter: 1 }[tat] || 0), k.h + ({ niedriger: -1, hoeher: 1 }[tat] || 0));
+  uiNeu(true);
+  if (tat !== "weg") karteEl(id).scrollIntoView({ block: "nearest" });
+}
+function uiVersetzen(liste, id, zielId, hole) {
+  const von = liste.findIndex((x) => hole(x) === id), nach = liste.findIndex((x) => hole(x) === zielId);
+  if (von < 0 || nach < 0) return;
+  const [x] = liste.splice(von, 1);
+  liste.splice(nach, 0, x);
+  uiNeu();
+}
+const uiUnterKarte = (x, y, id) => {
+  const el = document.elementsFromPoint(x, y).map((n) => n.closest?.(".board [data-karte]")).find(Boolean);
+  return el && el.dataset.karte !== id ? el.dataset.karte : "";
+};
+const uiUnterReiter = (x, y, id) => {
+  const el = document.elementsFromPoint(x, y).map((n) => n.closest?.(".reiter [data-t]")).find(Boolean);
+  return el && el.dataset.t !== id ? el.dataset.t : "";
+};
+// Ziehen über Pointer Events (Maus, Stift, Finger). Escape oder ein Abbruch des Systems stellt den Stand davor wieder her.
+// Die Ereignisse hängen am Fenster, weil der gezogene Knopf beim Umordnen im Dokument umgehängt wird.
+function uiZiehen(e, el, unter, versetzen, beiKlick = null) {
+  const start = [e.clientX, e.clientY], davor = uiKopie(), zeiger = e.pointerId;
+  let zieht = false, letztes = "";
+  const bewegen = (ev) => {
+    if (ev.pointerId !== zeiger) return;
+    if (!zieht && Math.hypot(ev.clientX - start[0], ev.clientY - start[1]) < 6) return;
+    if (!zieht) { zieht = true; el.classList.add("zieht"); }
+    ev.preventDefault();
+    if (ev.clientY < 70) scrollBy(0, -14); else if (ev.clientY > innerHeight - 50) scrollBy(0, 14);
+    const ziel = unter(ev.clientX, ev.clientY);
+    if (ziel && ziel !== letztes) versetzen(ziel);
+    letztes = ziel;
+  };
+  const schluss = (abbruch) => {
+    removeEventListener("pointermove", bewegen); removeEventListener("pointerup", los); removeEventListener("pointercancel", weg); removeEventListener("keydown", taste, true);
+    el.classList.remove("zieht");
+    if (abbruch && zieht && uiEntwurf) uiEntwurf = davor;
+    if (uiEntwurf && zieht) uiNeu(true);
+    if (!zieht && !abbruch && beiKlick) beiKlick();
+  };
+  const los = (ev) => { if (ev.pointerId === zeiger) schluss(false); };
+  const weg = (ev) => { if (ev.pointerId === zeiger) schluss(true); };
+  const taste = (ev) => { if (ev.key === "Escape") { ev.stopPropagation(); schluss(true); } };
+  addEventListener("pointermove", bewegen, { passive: false }); addEventListener("pointerup", los); addEventListener("pointercancel", weg); addEventListener("keydown", taste, true);
+}
+const uiKopie = () => ({ ...uiEntwurf, reiter: [...uiEntwurf.reiter], karten: uiEntwurf.karten.map((k) => ({ ...k })),
+  reiterWeg: new Set(uiEntwurf.reiterWeg), kartenWeg: new Set(uiEntwurf.kartenWeg) });
+function uiGroesse(e, id) {
+  if (e.button !== 0) return;
+  e.preventDefault(); e.stopPropagation();
+  const k = uiEntwurf.karten.find((x) => x.id === id), b0 = k.b, h0 = k.h, davor = uiKopie(), board = $(".board"), zeiger = e.pointerId;
+  const luecke = parseFloat(getComputedStyle(board).columnGap) || 12, schritt = (board.clientWidth + luecke) / spalten();
+  const bewegen = (ev) => {
+    if (ev.pointerId !== zeiger) return;
+    ev.preventDefault();
+    uiMasse(k, b0 + Math.round((ev.clientX - e.clientX) / schritt), h0 + Math.round((ev.clientY - e.clientY) / (40 + luecke)));
+    uiAnwenden();
+  };
+  const schluss = (abbruch) => {
+    removeEventListener("pointermove", bewegen); removeEventListener("pointerup", los); removeEventListener("pointercancel", weg); removeEventListener("keydown", taste, true);
+    if (abbruch && uiEntwurf) uiEntwurf = davor;
+    if (uiEntwurf) uiNeu(true);
+  };
+  const los = (ev) => { if (ev.pointerId === zeiger) schluss(false); };
+  const weg = (ev) => { if (ev.pointerId === zeiger) schluss(true); };
+  const taste = (ev) => { if (ev.key === "Escape") { ev.stopPropagation(); schluss(true); } };
+  addEventListener("pointermove", bewegen, { passive: false }); addEventListener("pointerup", los); addEventListener("pointercancel", weg); addEventListener("keydown", taste, true);
+}
+// Reiter: ziehen, oder antippen und mit den Knöpfen der Leiste verschieben und entfernen.
+$$(".reiter [data-t]").forEach((b) => {
+  b.addEventListener("pointerdown", (e) => {
+    if (!uiEntwurf || e.button !== 0) return;
+    uiZiehen(e, b, (x, y) => uiUnterReiter(x, y, b.dataset.t), (ziel) => uiVersetzen(uiEntwurf.reiter, b.dataset.t, ziel, (x) => x));
+  });
+  b.addEventListener("click", () => { if (uiEntwurf) { uiGewaehlt = b.dataset.t; uiNeu(); } });
+  b.addEventListener("keydown", (e) => {
+    const tat = uiEntwurf && { ArrowLeft: "vor", ArrowRight: "nach", Delete: "weg" }[e.key];
+    if (tat) { e.preventDefault(); uiGewaehlt = b.dataset.t; uiReiterTat(tat); b.focus(); }
+  });
+});
+function uiReiterTat(tat) {
+  const a = uiEntwurf, i = a.reiter.indexOf(uiGewaehlt);
+  if (i < 0) return;
+  if (tat === "weg") { if (uiGewaehlt !== "einstellungen") { a.reiterWeg.add(uiGewaehlt); uiGewaehlt = ""; } }
+  else uiSchritt(a.reiter, i, tat === "vor" ? -1 : 1, (t) => uiSichtbar(a, t));
+  uiNeu();
+}
+$("#uiReiterWerk").onclick = (e) => { const b = e.target.closest("[data-tat]"); if (b) uiReiterTat(b.dataset.tat); };
+$("#uiKartePlus").onchange = (e) => {
+  const id = e.target.value;
+  if (!id) return;
+  uiEntwurf.kartenWeg.delete(id);
+  uiNeu(true);
+  karteEl(id).scrollIntoView({ block: "center" });
+};
+$("#uiReiterPlus").onchange = (e) => { if (e.target.value) { uiEntwurf.reiterWeg.delete(e.target.value); uiNeu(); } };
+$("#uiStift").onclick = $("#uiOeffnen").onclick = uiStarten;
+$("#uiAbbrechen").onclick = uiBeenden;
+$("#uiFertig").onclick = sicher(async () => {
+  const wert = uiAlsWert(uiEntwurf);
+  if (JSON.stringify(wert) !== uiEntwurf.urstand) { await uiSpeichern(uiGeraet, wert); toast("Anordnung gespeichert"); }
+  uiBeenden();
+});
+$("#uiZurueck").onclick = sicher(async () => {
+  const b = $("#uiZurueck");
+  if (!b.dataset.sicher) {
+    b.dataset.sicher = "1"; b.textContent = "Wirklich zurücksetzen?";
+    setTimeout(() => { delete b.dataset.sicher; b.textContent = "Zurücksetzen"; }, 4000);
+    return;
+  }
+  await uiSpeichern(uiGeraet, null);
+  delete b.dataset.sicher; b.textContent = "Zurücksetzen";
+  toast("Vorgabe wiederhergestellt");
+  uiBeenden();
+});
+HANDY.addEventListener("change", () => {
+  if (uiEntwurf) { toast("Bearbeiten beendet: andere Bildschirmgröße"); uiBeenden(); } else { uiAnwenden(); uiStartWahl(); uiZeichnen(); }
+});
+addEventListener("resize", () => { clearTimeout(uiAnwenden.uhr); uiAnwenden.uhr = setTimeout(() => { if (uiAnordnung().eigen || uiEntwurf) uiAnwenden(); }, 100); });
 
 // ---------- Import/Export (CSV im GnuCash-Format) ----------
 let eErste = "", iRoh = null;
@@ -2567,10 +2939,10 @@ async function starten() {
   $("#ersteinrichtung").hidden = buch;
   $("#app").hidden = !buch;
   if (!buch) return;
+  uiUebernehmen(await api("api/einstellungen").catch(() => ({})));
   await ladeAlles();
   formLeeren(); wLeeren();
-  api("api/einstellungen").then((e) => reiterAnwenden(e.reiter_aus)).catch(() => reiterAnwenden());
-  zeige("uebersicht");
+  zeige(uiStartreiter());
   api("api/bank").then((g) => { $("#bankReiter").textContent = g.umsaetze.length ? `Bank (${g.umsaetze.length})` : "Bank"; }).catch(() => {});
 }
 
@@ -2581,7 +2953,7 @@ const auffrischen = async (zurueck) => {
   if (document.hidden || $("#app").hidden || Date.now() - zuletztFrisch < 15000) return;
   const reiter = $(".reiter button[aria-selected='true']")?.dataset.t;
   const fokus = document.activeElement;
-  if (reiter === "eintragen" || bearbeite || wBearbeite || $("[data-sicher]") || $("#lKnopf.scharf")
+  if (reiter === "eintragen" || bearbeite || wBearbeite || $("[data-sicher]") || $("#lKnopf.scharf") || uiEntwurf
       || (fokus && fokus.matches("input, select, textarea") && !fokus.closest(".kopf"))) return;
   zuletztFrisch = Date.now();
   try {

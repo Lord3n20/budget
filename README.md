@@ -38,6 +38,14 @@ verteilt Fixkosten auf die Tage ihres Monats. Fix-Kategorien und Budgets je Kate
 Einstellung zählen „Wohnen“, „Abos“ und „Versicherungen & Gebühren“ als fest. Für Durchschnitte in diesen Ansichten gilt der letzte Tag mit
 Buchungen als heute; Analyse und Berichte der lokalen KI rechnen bis zum heutigen Datum.
 
+## Oberfläche anpassen
+
+Mit ✎ (neben den Reitern, auf dem Handy unten rechts) oder Einstellungen → Oberfläche beginnt das Bearbeiten: Karten der
+Übersicht ziehen, an der Ecke vergrößern, mit ✕ entfernen und über „+ Karte hinzufügen“ zurückholen; Reiter ebenso. Es geht
+mit Maus, Finger, Knöpfen und Tastatur. Laptop und Handy (bis 700 px) haben je eine eigene Anordnung und einen Startreiter,
+gespeichert in `einstellungen.json` (`oberflaeche`). Entfernt wird nur die Anzeige. „Einstellungen“ bleibt immer da, offene
+Vorschläge von Claude auch. Eine kaputte Anordnung führt zur Vorgabe.
+
 ## Import und Export als CSV
 
 Im Format des GnuCash-Buchungsexports oder zweiteilig, auf den Tag genau, mit Vorschau und Duplikatprüfung. Im selben Reiter

@@ -227,7 +227,7 @@ class DesktopHandler(budget.Handler):
         text = text.replace('<div data-seite="einstellungen">', '<div data-seite="einstellungen">' + CLAUDE_KARTE, 1)
         text = text.replace("</body>", CLAUDE_SKRIPT + "\n" + TRESOR_HTML + TRESOR_SKRIPT + "\n</body>", 1)
         text = text.replace('<div data-seite="einstellungen">', '<div data-seite="einstellungen">' + TRESOR_KARTE, 1)
-        # BUDGET_DESKTOP: Panel weiß, dass es in der Desktop-App läuft (u. a. Reiter ausblenden, siehe panel.html).
+        # BUDGET_DESKTOP: Panel weiß, dass es in der Desktop-App läuft (u. a. Vorgabe der Reiter, siehe panel.html).
         zusatz = "<script>window.BUDGET_DESKTOP = true;</script><style>#bankReiter { display: none; } #clJson { white-space: pre-wrap; word-break: break-all; font-size: 0.8rem; }"
         zusatz += " #clAnweisung { width: 100%; min-height: 7em; font: inherit; }" + TRESOR_STIL + "</style>"
         if self.browser:

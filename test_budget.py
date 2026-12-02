@@ -235,6 +235,76 @@ class Auswertung(Basis):
         self.assertEqual(json.loads(anfrage(e)[1])["reiter_aus"], ["analyse", "depot"])
 
 
+class Oberflaeche(Basis):
+    """Eigene Anordnung von Reitern und Karten: speichern, laden, kaputte Anordnung."""
+
+    def setUp(self):
+        super().setUp()
+        self.url = f"{starten(budget.Handler)}/api/einstellungen"
+        self.wert = {"reiter": ["jahr", "uebersicht", "einstellungen"], "reiter_weg": ["depot"], "start": "jahr",
+                     "karten": [{"id": "kat", "b": 6, "h": 8}, {"id": "zeit", "b": 12, "h": 4}], "karten_weg": ["trend"]}
+
+    def setzen(self, geraet, wert):
+        return anfrage(self.url, {"oberflaeche": {"geraet": geraet, "wert": wert}}, "PUT")[0]
+
+    def holen(self):
+        return json.loads(anfrage(self.url)[1])["oberflaeche"]
+
+    def test_speichern_laden_je_geraet_und_zuruecksetzen(self):
+        self.assertEqual(self.holen(), {"laptop": None, "handy": None})
+        anfrage(self.url, {"sparziel": "10", "sparziel_datum": "2027-01-01"}, "PUT")
+        buch_vorher = buch.BUCH.read_bytes()
+        self.assertEqual(self.setzen("laptop", self.wert), 200)
+        self.assertEqual(self.holen(), {"laptop": self.wert, "handy": None})
+        handy = {**self.wert, "start": ""}
+        self.assertEqual(self.setzen("handy", handy), 200)
+        self.assertEqual(self.holen(), {"laptop": self.wert, "handy": handy})
+        self.assertEqual(self.setzen("laptop", None), 200)
+        self.assertEqual(self.holen(), {"laptop": None, "handy": handy})
+        # Andere Einstellungen und das Buch bleiben, Design und Farben laufen weiter getrennt.
+        self.assertEqual(json.loads(anfrage(self.url)[1])["sparziel"], 1000)
+        anfrage(self.url, {"design": "standard"}, "PUT")
+        self.assertEqual(self.holen()["handy"], handy)
+        self.assertEqual(buch.BUCH.read_bytes(), buch_vorher)
+
+    def test_einstellungen_nie_ausblendbar(self):
+        self.assertEqual(self.setzen("laptop", {**self.wert, "reiter_weg": ["einstellungen", "bank"]}), 200)
+        self.assertEqual(self.holen()["laptop"]["reiter_weg"], ["bank"])
+
+    def test_ungueltiges_wird_abgelehnt(self):
+        self.assertEqual(self.setzen("laptop", self.wert), 200)
+        k = self.wert["karten"]
+        for kaputt in ("x", [1], {"reiter": []}, {**self.wert, "karten": "x"}, {**self.wert, "karten": [{"id": "kat"}]},
+                       {**self.wert, "karten": [{"id": "kat", "b": 99, "h": 2}]}, {**self.wert, "karten": [{"id": "kat", "b": True, "h": 2}]},
+                       {**self.wert, "karten": [{"id": "<b>", "b": 1, "h": 2}]}, {**self.wert, "karten": k + k[:1]},
+                       {**self.wert, "reiter": [1]}, {**self.wert, "reiter": ["a"] * 101}, {**self.wert, "start": "<x>"}):
+            self.assertEqual(self.setzen("laptop", kaputt), 400, kaputt)
+        self.assertEqual(self.setzen("fernseher", self.wert), 400)
+        self.assertEqual(self.holen()["laptop"], self.wert)
+
+    def test_kaputte_datei_fuehrt_zur_vorgabe(self):
+        for kaputt in ("x", 5, [], {"laptop": "x"}, {"laptop": {"reiter": None}}, {"laptop": {**self.wert, "karten": [None]}}):
+            buch.json_speichern(budget.EINSTELLUNGEN, {"oberflaeche": kaputt, "sparziel": 5})
+            self.assertEqual(self.holen(), {"laptop": None, "handy": None}, kaputt)
+        # Unbekannte Reiter und Karten (neuere oder ältere Fassung) sind erlaubt; das Panel übergeht sie.
+        fremd = {**self.wert, "reiter": ["gibtsnicht"], "karten": [{"id": "neu", "b": 2, "h": 2}]}
+        buch.json_speichern(budget.EINSTELLUNGEN, {"oberflaeche": {"laptop": fremd, "handy": "kaputt"}})
+        self.assertEqual(self.holen(), {"laptop": fremd, "handy": None})
+        self.assertEqual(self.setzen("handy", self.wert), 200)
+        self.assertEqual(self.holen(), {"laptop": fremd, "handy": self.wert})
+
+    def test_altes_ausblenden_bleibt_lesbar(self):
+        self.assertEqual(anfrage(self.url, {"reiter_aus": ["depot"]}, "PUT")[0], 200)
+        e = json.loads(anfrage(self.url)[1])
+        self.assertEqual((e["reiter_aus"], e["oberflaeche"]), (["depot"], {"laptop": None, "handy": None}))
+
+    def test_nichts_davon_fuer_claude(self):
+        self.setzen("laptop", self.wert)
+        c = starten(ausgaben.Handler)
+        self.assertEqual(anfrage(f"{c}/api/einstellungen", {"oberflaeche": {}}, "PUT")[0], 501)
+        self.assertNotIn("karten_weg", anfrage(f"{c}/werkzeug/kategorien_und_zahlkonten", {})[1])
+
+
 class AddonOhneTresor(Basis):
     """Dasselbe Panel überall; Tresor und Sperre gibt es nur im Desktop-Programm."""
 
