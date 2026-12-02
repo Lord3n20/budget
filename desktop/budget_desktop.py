@@ -72,8 +72,8 @@ def tresor_anfrage(pfad, daten):
     if pfad == "/api/tresor/einrichten":
         if tresor.status(buch.DATA)["eingerichtet"]:
             return 400, {"fehler": "Die Verschlüsselung ist schon eingerichtet"}
-        if tresor.touch_id("Budget-Daten verschlüsseln") is False:
-            return 401, {"fehler": "Abgebrochen"}
+        if tresor.touch_id("Budget-Daten verschlüsseln") is not True:  # None (geht hier nicht) gibt auch nichts frei
+            return 401, {"fehler": "Nicht bestätigt. Sonst mit dem Wiederherstellungsschlüssel öffnen."}
         schluessel = tresor.neuer_schluessel()
         with buch.lock:
             tresor.schluesselbund_schreiben(schluessel)
@@ -92,8 +92,8 @@ def tresor_anfrage(pfad, daten):
             schluessel = tresor.schluesselbund_lesen()
             if schluessel is None:
                 return 400, {"fehler": "Kein Schlüssel im Schlüsselbund. Bitte den Wiederherstellungsschlüssel eingeben."}
-            if tresor.touch_id("Budget entsperren") is False:
-                return 401, {"fehler": "Abgebrochen"}
+            if tresor.touch_id("Budget entsperren") is not True:  # None (geht hier nicht) gibt auch nichts frei
+                return 401, {"fehler": "Nicht bestätigt. Sonst mit dem Wiederherstellungsschlüssel öffnen."}
             tresor.entsperren_mit(schluessel, buch.DATA)
         with buch.lock:
             tresor.alles_verschluesseln(buch.DATA)  # z. B. ein eingespieltes Backup im Klartext
@@ -102,8 +102,8 @@ def tresor_anfrage(pfad, daten):
     if pfad == "/api/tresor/schluessel":
         if tresor.gesperrt():
             raise tresor.Gesperrt()
-        if tresor.touch_id("Wiederherstellungsschlüssel anzeigen") is False:
-            return 401, {"fehler": "Abgebrochen"}
+        if tresor.touch_id("Wiederherstellungsschlüssel anzeigen") is not True:  # None (geht hier nicht) gibt auch nichts frei
+            return 401, {"fehler": "Nicht bestätigt. Sonst mit dem Wiederherstellungsschlüssel öffnen."}
         return 200, {"wiederherstellung": tresor.als_text(tresor._schluessel)}
     return None
 

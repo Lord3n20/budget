@@ -22,6 +22,7 @@ KLARTEXT = {"instanz.json", "claude.json", ".sperre"}
 DIENST = os.environ.get("BUDGET_SCHLUESSELBUND", "Budget")
 KONTO = "Datenschluessel"
 SECURITY = "/usr/bin/security"
+TEST_ERLAUBT = not getattr(sys, "frozen", False)  # die Test-Umgebungsvariablen gelten nicht im fertigen Programm
 
 aktiv = False
 _schluessel = None
@@ -93,7 +94,11 @@ def schreiben(pfad, roh):
             raise Gesperrt()
         roh = verschluesseln(roh)
     tmp = pfad.with_name(pfad.name + ".tmp")
-    tmp.write_bytes(roh)
+    with open(tmp, "wb") as f:
+        f.write(roh)
+        if aktiv:  # nach einem Absturz nie eine leere Datei statt der alten
+            f.flush()
+            os.fsync(f.fileno())
     os.replace(tmp, pfad)
 
 
@@ -101,7 +106,10 @@ def alles_verschluesseln(ordner):
     """Verschlüsselt jede noch lesbare Datei im Datenordner (erster Start, Daten aus einem Backup)."""
     anzahl = 0
     for pfad in sorted(Path(ordner).rglob("*")):
-        if not pfad.is_file() or klartext_datei(pfad) or pfad.suffix == ".tmp":
+        if not pfad.is_file() or klartext_datei(pfad):
+            continue
+        if pfad.suffix == ".tmp":  # Rest eines abgebrochenen Schreibens, kann Klartext enthalten
+            pfad.unlink(missing_ok=True)
             continue
         roh = pfad.read_bytes()
         if not verschluesselt(roh):
@@ -110,18 +118,29 @@ def alles_verschluesseln(ordner):
     return anzahl
 
 
+def _verschluesselte(ordner):
+    """Alle verschlüsselten Dateien, das Buch zuerst (Versionen zuletzt)."""
+    gefunden = []
+    for pfad in Path(ordner).rglob("*"):
+        if pfad.is_file() and not klartext_datei(pfad) and pfad.suffix != ".tmp":
+            with open(pfad, "rb") as f:
+                if verschluesselt(f.read(len(MAGIC))):
+                    gefunden.append(pfad)
+    return sorted(gefunden, key=lambda p: (p.parent != Path(ordner), p.name != "haushaltsbuch.gnucash", str(p)))
+
+
 def daten_verschluesselt(ordner):
-    buch = Path(ordner) / "haushaltsbuch.gnucash"
-    return buch.exists() and verschluesselt(buch.read_bytes()[:len(MAGIC)])
+    return bool(_verschluesselte(ordner))
 
 
 def passt(schluessel, ordner):
-    """Ob ein Schlüssel die vorhandenen verschlüsselten Daten öffnet (ohne verschlüsselte Daten: ja)."""
-    buch = Path(ordner) / "haushaltsbuch.gnucash"
-    if not daten_verschluesselt(ordner):
-        return True
+    """Ob ein Schlüssel die Daten öffnet (ohne verschlüsselte Daten: ja). Geprüft werden alle Dateien im Ordner
+    selbst, nicht nur das Buch: sonst ginge neben einem Buch im Klartext jeder Schlüssel, und der Rest wäre verloren."""
+    alle = _verschluesselte(ordner)
+    direkt = [p for p in alle if p.parent == Path(ordner)] or alle[:1]
     try:
-        entschluesseln(buch.read_bytes(), schluessel)
+        for p in direkt:
+            entschluesseln(p.read_bytes(), schluessel)
         return True
     except Gesperrt:
         return False
@@ -152,7 +171,7 @@ def neuer_schluessel():
 
 def _test_datei():
     # Nur für Tests: Schlüssel in einer Datei statt im Schlüsselbund.
-    d = os.environ.get("BUDGET_SCHLUESSEL_DATEI")
+    d = os.environ.get("BUDGET_SCHLUESSEL_DATEI") if TEST_ERLAUBT else None
     return Path(d) if d else None
 
 
@@ -180,7 +199,7 @@ def schluesselbund_schreiben(schluessel):
 
 def touch_id(grund):
     """Fragt Touch ID oder das Mac-Passwort ab. True bei Erfolg; None, wenn es hier nicht geht."""
-    if os.environ.get("BUDGET_TOUCHID_TEST"):
+    if TEST_ERLAUBT and os.environ.get("BUDGET_TOUCHID_TEST"):
         return os.environ["BUDGET_TOUCHID_TEST"] == "ja"
     try:
         from LocalAuthentication import LAContext, LAPolicyDeviceOwnerAuthentication
@@ -198,7 +217,7 @@ def touch_id(grund):
 
 
 def touch_id_moeglich():
-    if os.environ.get("BUDGET_TOUCHID_TEST"):
+    if TEST_ERLAUBT and os.environ.get("BUDGET_TOUCHID_TEST"):
         return True
     try:
         import LocalAuthentication  # noqa: F401

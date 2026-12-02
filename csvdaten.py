@@ -52,8 +52,8 @@ NAMEN = {
     "einzahlung": {"einzahlung", "deposit"},
     "auszahlung": {"auszahlung", "withdrawal"},
 }
-MAX_LISTE = 1000
-MAX_DATEI = 20 * 1024 * 1024  # so viele Buchungen zeigt die Vorschau höchstens einzeln
+MAX_LISTE = 1000  # so viele Buchungen zeigt die Vorschau höchstens einzeln
+MAX_DATEI = 20 * 1024 * 1024
 
 
 # ---------- Hilfen ----------
@@ -103,6 +103,13 @@ def zahl_lesen(text):
         return Fraction(Decimal(t.replace(",", ".")))
     except (InvalidOperation, ValueError):
         raise BuchFehler(f"Betrag nicht lesbar: {text}")
+
+
+def betrag_lesen(text):
+    """Wie zahl_lesen, aber „1.500“ oder „1,500“ (tausendfünfhundert oder anderthalb?) wird abgelehnt statt geraten."""
+    if re.fullmatch(r"\D*[1-9]\d{0,2}[.,]\d{3}\D*", (text or "").strip()):
+        raise BuchFehler(f"Betrag nicht eindeutig, bitte mit Cent schreiben (z. B. 1500,00): {text}")
+    return zahl_lesen(text)
 
 
 def datum_lesen(text):
@@ -313,9 +320,9 @@ def einfach_lesen(kopf, zeilen):
              "beschreibung": feld(z, "beschreibung"), "notiz": feld(z, "notiz"), "waehrung": "", "splits": [], "fehler": []}
         try:
             if "betrag" in spalte:
-                betrag = zahl_lesen(feld(z, "betrag")) or Fraction(0)
+                betrag = betrag_lesen(feld(z, "betrag")) or Fraction(0)
             else:
-                betrag = (zahl_lesen(feld(z, "einzahlung")) or 0) - (zahl_lesen(feld(z, "auszahlung")) or 0)
+                betrag = (betrag_lesen(feld(z, "einzahlung")) or 0) - (betrag_lesen(feld(z, "auszahlung")) or 0)
             memo = feld(z, "memo")
             g["splits"] = [{"pfad": feld(z, "konto"), "menge": betrag, "wert": betrag, "memo": "", "aktion": "", "abgleich": "n"},
                            {"pfad": feld(z, "gegenkonto"), "menge": -betrag, "wert": -betrag, "memo": memo, "aktion": "", "abgleich": "n"}]

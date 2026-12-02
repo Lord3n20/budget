@@ -237,7 +237,7 @@ def schreiben(neu):
     VERSIONEN.mkdir(parents=True, exist_ok=True)
     if vorhanden():
         stempel = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-        (VERSIONEN / f"haushaltsbuch-{stempel}.gnucash").write_bytes(BUCH.read_bytes())
+        tresor.schreiben(VERSIONEN / f"haushaltsbuch-{stempel}.gnucash", tresor.lesen(BUCH))
         for alt in sorted(VERSIONEN.glob("haushaltsbuch-*.gnucash"))[:-MAX_VERSIONEN]:
             alt.unlink(missing_ok=True)
     tresor.schreiben(BUCH, neu.encode("utf-8"))

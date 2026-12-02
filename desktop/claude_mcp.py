@@ -192,10 +192,10 @@ def werkzeug_ausfuehren(schluessel, name, argumente):
     funktion = ausgaben.WERKZEUGE.get(next((intern for n, intern, *_ in WERKZEUGE if n == name), ""))
     if not funktion:
         return True, f"Unbekanntes Werkzeug: {name}"
-    hinweis = vorab() if vorab else None
-    if hinweis:
-        return True, hinweis
     try:
+        hinweis = vorab() if vorab else None
+        if hinweis:
+            return True, hinweis
         ergebnis = funktion(argumente or {})
     except (BuchFehler, tresor.Gesperrt) as ex:
         return True, str(ex)

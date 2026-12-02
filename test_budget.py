@@ -1294,6 +1294,63 @@ class Verschluesselung(Basis):
         t.alles_verschluesseln(buch.DATA)
         self.assertEqual(json.loads((buch.DATA / "instanz.json").read_text()), {"port": 1})
 
+    def test_schluessel_muss_zu_allen_dateien_passen(self):
+        # Buch aus einem Backup im Klartext, Einstellungen noch verschlüsselt: ein fremder Schlüssel darf nicht gelten.
+        import tresor as t
+        k = t.neuer_schluessel()
+        t.aktiv = True
+        t.entsperren_mit(k, buch.DATA)
+        budget.json_speichern(budget.EINSTELLUNGEN, {"sparziel": 7})
+        t.sperren()
+        self.assertTrue(t.daten_verschluesselt(buch.DATA))
+        with self.assertRaises(t.Gesperrt):
+            t.entsperren_mit(t.neuer_schluessel(), buch.DATA)
+        t.entsperren_mit(k, buch.DATA)
+        # Reste eines abgebrochenen Schreibens verschwinden, Versionen sind verschlüsselt.
+        (TMP / "bank.json.tmp").write_text("KLARTEXT")
+        buch.buchen("ausgabe", "2026-11-03", "Laden", GIRO, [{"konto": LEB, "betrag": 100}])
+        self.assertTrue(all(t.verschluesselt(v.read_bytes()) for v in buch.VERSIONEN.glob("*.gnucash")))
+        t.alles_verschluesseln(buch.DATA)
+        self.assertFalse((TMP / "bank.json.tmp").exists())
+
+    def test_claude_bei_gesperrtem_tresor(self):
+        import tresor as t
+        sys.path.insert(0, str(Path(__file__).with_name("desktop")))
+        import claude_mcp
+        t.aktiv = True
+        t.entsperren_mit(t.neuer_schluessel(), buch.DATA)
+        t.alles_verschluesseln(buch.DATA)
+        budget.json_speichern(claude_mcp.ANMELDUNG, {"schluessel": "s"})
+        t.sperren()
+
+        def falscher_schluessel():
+            t.entsperren_mit(t.neuer_schluessel(), buch.DATA)
+        alt = claude_mcp.vorab
+        try:
+            for vorab in (None, lambda: "Gesperrt", falscher_schluessel):
+                claude_mcp.vorab = vorab
+                fehler, text = claude_mcp.werkzeug_ausfuehren("s", "monatsauswertung", {"monat": "2026-10"})
+                self.assertTrue(fehler)
+                self.assertNotIn("Lebensmittel", text)
+        finally:
+            claude_mcp.vorab = alt
+
+    def test_entsperren_nur_nach_bestaetigung(self):
+        import tresor as t
+        sys.path.insert(0, str(Path(__file__).with_name("desktop")))
+        import budget_desktop as d
+        t.aktiv = True
+        alt = t.touch_id, t.schluesselbund_lesen
+        t.schluesselbund_lesen = lambda: b"x" * 32
+        try:
+            for antwort in (None, False):  # nicht verfügbar, abgelehnt
+                t.touch_id = lambda grund, a=antwort: a
+                self.assertEqual(d.tresor_anfrage("/api/tresor/entsperren", {})[0], 401)
+                self.assertTrue(t.gesperrt())
+        finally:
+            t.touch_id, t.schluesselbund_lesen = alt
+
+
 class CsvDaten(Basis):
     """Import/Export als CSV im GnuCash-Format, auf den Tag genau."""
 
@@ -1365,6 +1422,21 @@ class CsvDaten(Basis):
         text, n, _ = self.c.exportieren("2026-11-05", "2026-11-05", "einfach", "iso")
         self.assertEqual(text.splitlines(), ["Datum;Beschreibung;Notiz;Konto;Gegenkonto;Betrag"]
                          + ["2026-11-05;Imbiss;Karte;Aktiva:Girokonto;Ausgaben:Lebensmittel;-4,20"] * 2)
+
+    def test_uneindeutiger_betrag(self):
+        for text in ("1.500", "-1,500 €"):
+            datei = f"Datum;Beschreibung;Konto;Gegenkonto;Betrag\n2026-11-05;x;Aktiva:Girokonto;Ausgaben:Lebensmittel;{text}\n"
+            self.assertEqual(self.c.importieren(datei.encode())["gebucht"], 0)
+        datei = "Datum;Beschreibung;Konto;Gegenkonto;Betrag\n2026-11-05;x;Aktiva:Girokonto;Ausgaben:Lebensmittel;-1.500,00\n"
+        self.assertEqual(self.c.importieren(datei.encode())["gebucht"], 1)
+
+    def test_loeschen_laesst_anfangsbestand_und_sichert_version(self):
+        vorher = buch.BUCH.read_bytes()
+        v = self.c.loeschen_vorschau("2026-01-01", "2026-12-31")
+        self.assertEqual((v["anzahl"], v["eroeffnung_bleibt"]), (3, 1))
+        self.c.loeschen("2026-01-01", "2026-12-31", v["anzahl"])
+        self.assertEqual([b["beschreibung"] for b in buch.lesen()[1]], ["GEHEIMSTART"])
+        self.assertEqual(sorted(buch.VERSIONEN.glob("*.gnucash"))[-1].read_bytes(), vorher)
 
     def test_fehlerhafte_dateien(self):
         with self.assertRaises(buch.BuchFehler):
