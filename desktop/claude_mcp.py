@@ -15,11 +15,14 @@ from pathlib import Path
 
 import ausgaben
 import buch
+import tresor
 from buch import BuchFehler, DATA, json_laden, json_speichern, lock
 
 ANMELDUNG = DATA / "claude.json"
 SERVERNAME = "budget"
 PROTOKOLLE = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+danach = None  # nach jedem Werkzeug, auch bei Fehlern
+vorab = None  # vom Desktop-Programm gesetzt: prüft vor jedem Werkzeug, ob Budget entsperrt ist
 
 ANLEITUNG = (
     "Budget ist das Haushaltsbuch des Nutzers (GnuCash-Datei auf seinem Rechner). Du siehst nur Ausgaben, "
@@ -191,11 +194,17 @@ def werkzeug_ausfuehren(schluessel, name, argumente):
     if not funktion:
         return True, f"Unbekanntes Werkzeug: {name}"
     try:
+        hinweis = vorab() if vorab else None
+        if hinweis:
+            return True, hinweis
         ergebnis = funktion(argumente or {})
-    except BuchFehler as ex:
+    except (BuchFehler, tresor.Gesperrt) as ex:
         return True, str(ex)
     except (KeyError, TypeError, AttributeError, ValueError):
         return True, "Ungültige Eingabe"
+    finally:
+        if danach:
+            danach()
     with lock:
         a = json_laden(ANMELDUNG, {})
         if a.get("schluessel") == schluessel:

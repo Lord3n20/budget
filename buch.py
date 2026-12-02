@@ -150,17 +150,38 @@ def monat_plus(d, monate, tag_im_monat):
     return date(jahr, monat, min(tag_im_monat, ende))
 
 
+class Gesperrt(PermissionError):
+    """Die Daten sind verschlüsselt und Budget ist gesperrt (nur Desktop-Programm, siehe desktop/tresor.py)."""
+
+    def __init__(self, text="Budget ist gesperrt. Öffne Budget und entsperre es."):
+        super().__init__(text)
+
+
+# Jeder Zugriff auf Buch und JSON-Dateien; das Desktop-Programm setzt hier die Verschlüsselung ein.
+def datei_lesen(pfad):
+    return Path(pfad).read_bytes()
+
+
+def datei_schreiben(pfad, roh):
+    tmp = Path(pfad).with_suffix(".tmp")
+    tmp.write_bytes(roh)
+    os.replace(tmp, pfad)
+
+
 def json_laden(pfad, standard):
     try:
-        return json.loads(pfad.read_text())
+        return json.loads(datei_lesen(pfad).decode("utf-8"))
     except FileNotFoundError:
         return standard
 
 
 def json_speichern(pfad, daten):
-    tmp = pfad.with_suffix(".tmp")
-    tmp.write_text(json.dumps(daten, ensure_ascii=False, indent=1))
-    os.replace(tmp, pfad)
+    datei_schreiben(pfad, json.dumps(daten, ensure_ascii=False, indent=1).encode("utf-8"))
+
+
+def buch_text():
+    """Das Buch als Text (im Desktop-Programm entschlüsselt)."""
+    return datei_lesen(BUCH).decode("utf-8")
 
 
 # ---------- Lesen ----------
@@ -221,7 +242,7 @@ def vorhanden():
 def lesen():
     if not vorhanden():
         raise BuchFehler("Es ist noch kein Haushaltsbuch importiert")
-    return auswerten(BUCH.read_text(encoding="utf-8"))
+    return auswerten(buch_text())
 
 
 # ---------- Schreiben ----------
@@ -232,12 +253,10 @@ def schreiben(neu):
     VERSIONEN.mkdir(parents=True, exist_ok=True)
     if vorhanden():
         stempel = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-        (VERSIONEN / f"haushaltsbuch-{stempel}.gnucash").write_bytes(BUCH.read_bytes())
+        datei_schreiben(VERSIONEN / f"haushaltsbuch-{stempel}.gnucash", datei_lesen(BUCH))
         for alt in sorted(VERSIONEN.glob("haushaltsbuch-*.gnucash"))[:-MAX_VERSIONEN]:
             alt.unlink(missing_ok=True)
-    tmp = BUCH.with_suffix(".tmp")
-    tmp.write_text(neu, encoding="utf-8")
-    os.replace(tmp, BUCH)
+    datei_schreiben(BUCH, neu.encode("utf-8"))
 
 
 def zaehler(text, art, plus):
@@ -333,7 +352,7 @@ def buchen(art, datum, beschreibung, konto_id, positionen, ersetzt=None):
     with lock:
         konten, _ = lesen()
         splits = splits_bauen(konten, art, konto_id, positionen)
-        text = BUCH.read_text(encoding="utf-8")
+        text = buch_text()
         if ersetzt:
             text = zaehler(text_ohne(text, ersetzt), "transaction", -1)
         neue_id = uuid.uuid4().hex
@@ -345,7 +364,7 @@ def buchen(art, datum, beschreibung, konto_id, positionen, ersetzt=None):
 
 def loeschen(buchung_id):
     with lock:
-        text = BUCH.read_text(encoding="utf-8") if vorhanden() else ""
+        text = buch_text() if vorhanden() else ""
         schreiben(zaehler(text_ohne(text, buchung_id), "transaction", -1))
 
 
@@ -386,7 +405,7 @@ def konto_anlegen(name, eltern_id, art="konto"):
                f"<act:commodity><cmdty:space>CURRENCY</cmdty:space><cmdty:id>EUR</cmdty:id></act:commodity>"
                f"<act:commodity-scu>100</act:commodity-scu>{slots}"
                f'<act:parent type="guid">{eltern_id}</act:parent></gnc:account>\n')
-        text = BUCH.read_text(encoding="utf-8")
+        text = buch_text()
         stelle = text.find("<gnc:transaction")
         stelle = stelle if stelle >= 0 else text.rfind("</gnc:book>")
         schreiben(zaehler(text[:stelle] + xml + text[stelle:], "account", 1))

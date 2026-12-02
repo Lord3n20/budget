@@ -42,6 +42,10 @@ except ImportError:
 import bank  # noqa: E402
 import buch  # noqa: E402
 import budget  # noqa: E402
+import tresor  # noqa: E402
+
+tresor.einhaengen()
+budget.depot.FLACHES_DEPOT = True
 
 budget.DESIGN_STANDARD = "standard"  # eigene Farben nur auf Wunsch (Einstellungen → Darstellung)
 import claude_mcp  # noqa: E402
@@ -49,6 +53,110 @@ import claude_mcp  # noqa: E402
 KEKS = "budget_sitzung"
 LEERLAUF = 300  # Sekunden ohne Anfrage, nach denen das Programm im Browser-Betrieb endet
 INSTANZ = buch.DATA / "instanz.json"
+SPERRE_NACH = 15 * 60  # Sekunden ohne Bedienung, nach denen der Server von sich aus sperrt (das Panel nach 10 Minuten)
+BEDIENT = "X-Budget-Bedient"  # schickt das Panel mit: Sekunden seit der letzten Eingabe mit Maus oder Tastatur
+_bedient = (time.monotonic(), time.time())
+
+
+def bedienung(vor=0.0):
+    """Letzte Eingabe war vor so vielen Sekunden; eine ältere Meldung verkürzt nichts."""
+    global _bedient
+    vor = max(0.0, vor)
+    _bedient = (max(_bedient[0], time.monotonic() - vor), max(_bedient[1], time.time() - vor))
+
+
+def gemeldete_ruhe(kopf):
+    try:
+        wert = float(kopf)
+    except (TypeError, ValueError):
+        return None
+    return wert if 0 <= wert < float("inf") else None
+
+
+def abgelaufen():
+    """Beide Uhren: die eine steht im Ruhezustand des Macs still, die andere lässt sich zurückstellen."""
+    return max(time.monotonic() - _bedient[0], time.time() - _bedient[1]) > SPERRE_NACH
+
+
+def sperren_wenn_abgelaufen():
+    """Sperrt nach Ablauf; unter buch.lock, damit kein laufendes Buchen oder Verschlüsseln unterbrochen wird."""
+    if not tresor.aktiv or tresor.gesperrt() or not abgelaufen():
+        return False
+    with buch.lock:
+        if abgelaufen():  # inzwischen bedient?
+            tresor.sperren()
+            return True
+    return False
+
+
+def sperr_wache():
+    while True:
+        time.sleep(5)
+        try:
+            sperren_wenn_abgelaufen()
+        except OSError as ex:
+            print(f"Auto-Sperre: {ex}")
+
+
+def nach_entsperren():
+    """Was beim Start auf die Daten wartet: alte Bankdaten aufräumen, fällige wiederkehrende Buchungen."""
+    def arbeit():
+        for f in (bank.aufraeumen, budget.faellige_buchen):
+            try:
+                f()
+            except (buch.BuchFehler, OSError) as ex:
+                print(f"Nach dem Entsperren: {ex}")
+    threading.Thread(target=arbeit, daemon=True).start()
+
+
+def tresor_anfrage(pfad, daten):
+    """Einrichten, Entsperren, Sperren, Schlüssel zeigen. Liefert (Code, Antwort)."""
+    if pfad == "/api/tresor/sperren":
+        with buch.lock:
+            tresor.sperren()
+        return 200, tresor.status(buch.DATA)
+    if pfad == "/api/tresor/einrichten":
+        if tresor.status(buch.DATA)["eingerichtet"]:
+            return 400, {"fehler": "Die Verschlüsselung ist schon eingerichtet"}
+        if tresor.touch_id("Budget-Daten verschlüsseln") is not True:  # None (geht hier nicht) gibt auch nichts frei
+            return 401, {"fehler": "Nicht bestätigt. Sonst mit dem Wiederherstellungsschlüssel öffnen."}
+        schluessel = tresor.neuer_schluessel()
+        with buch.lock:
+            tresor.schluesselbund_schreiben(schluessel)
+            bedienung()  # vor dem Entsperren, sonst sperrt die Wache gleich wieder
+            tresor.entsperren_mit(schluessel, buch.DATA)
+            anzahl = tresor.alles_verschluesseln(buch.DATA)
+        bedienung()
+        nach_entsperren()
+        return 200, {"wiederherstellung": tresor.als_text(schluessel), "dateien": anzahl}
+    if pfad == "/api/tresor/entsperren":
+        text = str(daten.get("wiederherstellung") or "").strip()
+        if text:
+            schluessel = tresor.aus_text(text)
+            bedienung()
+            tresor.entsperren_mit(schluessel, buch.DATA)
+            if tresor.schluesselbund_lesen() != schluessel:
+                tresor.schluesselbund_schreiben(schluessel)
+        else:
+            schluessel = tresor.schluesselbund_lesen()
+            if schluessel is None:
+                return 400, {"fehler": "Kein Schlüssel im Schlüsselbund. Bitte den Wiederherstellungsschlüssel eingeben."}
+            if tresor.touch_id("Budget entsperren") is not True:  # None (geht hier nicht) gibt auch nichts frei
+                return 401, {"fehler": "Nicht bestätigt. Sonst mit dem Wiederherstellungsschlüssel öffnen."}
+            bedienung()
+            tresor.entsperren_mit(schluessel, buch.DATA)
+        with buch.lock:
+            tresor.alles_verschluesseln(buch.DATA)  # z. B. ein eingespieltes Backup im Klartext
+        bedienung()
+        nach_entsperren()
+        return 200, tresor.status(buch.DATA)
+    if pfad == "/api/tresor/schluessel":
+        if tresor.gesperrt():
+            raise tresor.Gesperrt()
+        if tresor.touch_id("Wiederherstellungsschlüssel anzeigen") is not True:  # None (geht hier nicht) gibt auch nichts frei
+            return 401, {"fehler": "Nicht bestätigt. Sonst mit dem Wiederherstellungsschlüssel öffnen."}
+        return 200, {"wiederherstellung": tresor.als_text(tresor._schluessel)}
+    return None
 
 
 class DesktopHandler(budget.Handler):
@@ -64,8 +172,15 @@ class DesktopHandler(budget.Handler):
         return KEKS in keks and secrets.compare_digest(keks[KEKS].value.encode(), self.token.encode())
 
     def erlaubt(self):
-        DesktopHandler.zuletzt = time.monotonic()
         if self.client_address[0] in ("127.0.0.1", "::1") and self.keks_passt():
+            pfad = urllib.parse.urlsplit(self.path).path
+            if pfad != "/api/tresor":  # fragt auch der Claude-Dienst: hält das Programm nicht am Laufen
+                DesktopHandler.zuletzt = time.monotonic()
+            sperren_wenn_abgelaufen()
+            # Nur was das Panel ausdrücklich als Bedienung meldet, zählt (nicht Claude, nicht das Neuladen im Hintergrund).
+            ruhe = gemeldete_ruhe(self.headers.get(BEDIENT))
+            if ruhe is not None and not tresor.gesperrt():
+                bedienung(ruhe)
             return True
         self.fehler(403, "Bitte Budget neu öffnen")
         return False
@@ -89,6 +204,8 @@ class DesktopHandler(budget.Handler):
             return self.antwort(200, {"ok": True})
         if pfad == "/api/claude":
             return self.antwort(200, claude_mcp.status())
+        if pfad == "/api/tresor":
+            return self.antwort(200, {**tresor.status(buch.DATA), "sperre_minuten": 10})
         return super().lesen()
 
     def anlegen(self):
@@ -97,6 +214,11 @@ class DesktopHandler(budget.Handler):
             return self.antwort(200, claude_mcp.anmelden())
         if pfad == "/api/claude/abmelden":
             return self.antwort(200, claude_mcp.abmelden())
+        if pfad.startswith("/api/tresor/"):
+            roh = self.koerper()
+            ergebnis = tresor_anfrage(pfad, json.loads(roh) if roh.strip() else {})
+            if ergebnis:
+                return self.antwort(*ergebnis)
         return super().anlegen()
 
     def panel(self):
@@ -104,9 +226,11 @@ class DesktopHandler(budget.Handler):
         text = text.replace("Sie bleibt auf diesem Server, Claude bekommt nur Ausgaben zu sehen.",
                             "Sie bleibt auf diesem Rechner.")
         text = text.replace('<div data-seite="einstellungen">', '<div data-seite="einstellungen">' + CLAUDE_KARTE, 1)
-        text = text.replace("</body>", CLAUDE_SKRIPT + "\n</body>", 1)
-        zusatz = "<style>#bankReiter { display: none; } #clJson { white-space: pre-wrap; word-break: break-all; font-size: 0.8rem; }"
-        zusatz += " #clAnweisung { width: 100%; min-height: 7em; font: inherit; }</style>"
+        text = text.replace("</body>", CLAUDE_SKRIPT + "\n" + TRESOR_HTML + TRESOR_SKRIPT + "\n</body>", 1)
+        text = text.replace('<div data-seite="einstellungen">', '<div data-seite="einstellungen">' + TRESOR_KARTE, 1)
+        # BUDGET_DESKTOP: Panel weiß, dass es in der Desktop-App läuft (u. a. Vorgabe der Reiter, siehe panel.html).
+        zusatz = "<script>window.BUDGET_DESKTOP = true;</script><style>#bankReiter { display: none; } #clJson { white-space: pre-wrap; word-break: break-all; font-size: 0.8rem; }"
+        zusatz += " #clAnweisung { width: 100%; min-height: 7em; font: inherit; }" + TRESOR_STIL + "</style>"
         if self.browser:
             zusatz += '<script>setInterval(() => fetch("api/puls").catch(() => {}), 30000);</script>'
         return text.replace("</head>", zusatz + "\n</head>", 1).encode()
@@ -158,6 +282,139 @@ claudeLaden();
 </script>"""
 
 
+TRESOR_STIL = """
+  #tresor { position: fixed; inset: 0; z-index: 20; background: var(--bg); display: grid; place-items: center; padding: 16px; }
+  #tresor .card { max-width: 520px; width: 100%; }
+  #tresor .schluessel { font: 600 1.05rem ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 0.03em; padding: 12px;
+    background: var(--feld); border-radius: 8px; word-break: break-all; user-select: all; margin: 10px 0; }
+  #trSperren { margin-left: auto; }
+"""
+
+TRESOR_HTML = """
+<div id="tresor" hidden role="dialog" aria-modal="true" aria-labelledby="trTitel">
+  <section class="card">
+    <h2 id="trTitel">Budget ist gesperrt</h2>
+    <p class="gedaempft" id="trText"></p>
+    <div id="trStart">
+      <div class="aktionen"><button class="primaer" id="trTouch">Mit Touch ID entsperren</button></div>
+      <details id="trWieder" style="margin-top:14px"><summary class="gedaempft" style="cursor:pointer">Mit Wiederherstellungsschlüssel öffnen</summary>
+        <form id="trForm" class="aktionen"><input id="trSchluessel" autocomplete="off" spellcheck="false" placeholder="XXXX-XXXX-…" aria-label="Wiederherstellungsschlüssel">
+        <button>Öffnen</button></form></details>
+    </div>
+    <div id="trNeu" hidden>
+      <p>Das ist dein <b>Wiederherstellungsschlüssel</b>. Speichere ihn jetzt sicher, z. B. im Passwortmanager oder ausgedruckt.
+      Ohne ihn sind die Daten verloren, falls der Schlüsselbund auf diesem Mac verloren geht (neuer Mac ohne Übernahme, Neuinstallation).</p>
+      <div class="schluessel" id="trSchluesselNeu"></div>
+      <div class="aktionen"><button id="trKopieren">Kopieren</button><button class="primaer" id="trWeiter">Gespeichert, weiter</button></div>
+    </div>
+  </section>
+</div>"""
+
+TRESOR_KARTE = """
+      <section class="card" id="tresorKarte" hidden>
+        <h2>Verschlüsselung</h2>
+        <p class="gedaempft">Alle Daten liegen verschlüsselt auf dem Mac (AES-256). Der Schlüssel steckt im Schlüsselbund und wird mit
+        Touch ID oder dem Mac-Passwort freigegeben. Nach 10 Minuten ohne Bedienung sperrt sich Budget. „Buch herunterladen“ liefert
+        die GnuCash-Datei unverschlüsselt, zum Öffnen in GnuCash.</p>
+        <div class="aktionen"><button id="trZeigen">Wiederherstellungsschlüssel anzeigen</button><button id="trJetzt">Jetzt sperren</button></div>
+        <div class="schluessel" id="trSchluesselKarte" hidden></div>
+      </section>"""
+
+TRESOR_SKRIPT = """<script>
+let trStatus = null, trRuhe = Date.now();
+// Jede Anfrage meldet, wie lange die letzte Eingabe her ist; das Neuladen im Hintergrund verlängert die Frist so nicht.
+const trFetch = window.fetch.bind(window);
+window.fetch = (ziel, opt = {}) =>
+  trFetch(ziel, { ...opt, headers: { ...(opt.headers || {}), "X-Budget-Bedient": String(Math.max(0, Date.now() - trRuhe) / 1000) } });
+const trPost = async (pfad, body = {}) => {
+  const r = await fetch(pfad, json("POST", body));
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.fehler || `Fehler ${r.status}`);
+  return d;
+};
+async function tresorPruefen() {
+  trStatus = await (await fetch("api/tresor")).json();
+  $("#tresorKarte").hidden = !trStatus.aktiv;
+  if (!trStatus.aktiv || !trStatus.gesperrt) { $("#tresor").hidden = true; return; }
+  const neu = !trStatus.eingerichtet;
+  $("#trTitel").textContent = neu ? "Daten verschlüsseln" : "Budget ist gesperrt";
+  $("#trText").textContent = neu
+    ? "Budget verschlüsselt jetzt alle Daten auf diesem Mac. Der Schlüssel kommt in deinen Schlüsselbund und wird mit Touch ID oder deinem Mac-Passwort freigegeben. Danach bekommst du einmal einen Wiederherstellungsschlüssel."
+    : trStatus.im_schluesselbund ? "Entsperre mit Touch ID oder deinem Mac-Passwort." : "Im Schlüsselbund dieses Macs ist kein Schlüssel. Gib den Wiederherstellungsschlüssel ein.";
+  $("#trTouch").textContent = neu ? "Mit Touch ID verschlüsseln" : "Mit Touch ID entsperren";
+  $("#trTouch").hidden = !neu && !trStatus.im_schluesselbund;
+  $("#trWieder").hidden = neu;
+  $("#trWieder").open = !neu && !trStatus.im_schluesselbund;
+  $("#trStart").hidden = false; $("#trNeu").hidden = true;
+  $("#tresor").hidden = false;
+  $("#trTouch").focus();
+}
+addEventListener("budget-gesperrt", () => tresorPruefen());
+$("#trTouch").onclick = sicher(async () => {
+  if (!trStatus.eingerichtet) {
+    const d = await trPost("api/tresor/einrichten");
+    $("#trSchluesselNeu").textContent = d.wiederherstellung;
+    $("#trStart").hidden = true; $("#trNeu").hidden = false;
+    $("#trTitel").textContent = "Verschlüsselt";
+    $("#trText").textContent = d.dateien === 1 ? "1 Datei ist jetzt verschlüsselt." : `${d.dateien} Dateien sind jetzt verschlüsselt.`;
+    return;
+  }
+  await trPost("api/tresor/entsperren");
+  location.reload();
+});
+$("#trForm").onsubmit = sicher(async (e) => {
+  e.preventDefault();
+  await trPost("api/tresor/entsperren", { wiederherstellung: $("#trSchluessel").value });
+  location.reload();
+});
+$("#trKopieren").onclick = () => navigator.clipboard.writeText($("#trSchluesselNeu").textContent).then(() => toast("Kopiert"));
+$("#trWeiter").onclick = () => location.reload();
+$("#trZeigen").onclick = sicher(async () => {
+  const d = await trPost("api/tresor/schluessel");
+  $("#trSchluesselKarte").textContent = d.wiederherstellung; $("#trSchluesselKarte").hidden = false;
+});
+const trSperren = sicher(async () => { await trPost("api/tresor/sperren"); await tresorPruefen(); });
+$("#trJetzt").onclick = trSperren;
+// Sperren-Knopf in der Reiterleiste und Auto-Sperre nach 10 Minuten ohne Bedienung.
+$("nav.reiter").insertAdjacentHTML("beforeend", '<button type="button" id="trSperren" title="Budget sperren">🔒 Sperren</button>');
+$("#trSperren").onclick = trSperren;
+["pointermove", "pointerdown", "keydown", "wheel"].forEach((ev) => addEventListener(ev, () => { trRuhe = Date.now(); }, { passive: true }));
+setInterval(() => {
+  if (trStatus && trStatus.aktiv && $("#tresor").hidden && Date.now() - trRuhe > (trStatus.sperre_minuten || 10) * 60000) trSperren();
+  else if (trStatus && trStatus.aktiv && $("#tresor").hidden && Date.now() - trRuhe < 60000) fetch("api/puls").catch(() => {});  // auch beim Tippen ohne Anfragen
+}, 20000);
+tresorPruefen();
+</script>"""
+
+
+def app_entsperrt():
+    """Für den MCP-Dienst: ob das laufende Budget entsperrt ist (sonst bleibt auch Claude draußen)."""
+    try:
+        info = json.loads(INSTANZ.read_text())
+        req = urllib.request.Request(f"http://127.0.0.1:{int(info['port'])}/api/tresor",
+                                     headers={"Cookie": f"{KEKS}={info['token']}"})
+        with urllib.request.urlopen(req, timeout=3) as r:
+            return not json.loads(r.read()).get("gesperrt", True)
+    except (OSError, ValueError, KeyError):
+        return False
+
+
+def mcp_vorab():
+    """Vor jedem Claude-Werkzeug: Schlüssel holen, wenn Budget offen und entsperrt ist; sonst ein Hinweis."""
+    if not tresor.aktiv:
+        return None
+    if not app_entsperrt():
+        tresor.sperren()
+        return ("Budget ist gesperrt oder nicht geöffnet. Der Nutzer muss das Budget-Programm öffnen und mit Touch ID "
+                "entsperren; danach den Aufruf wiederholen.")
+    if tresor.gesperrt():
+        schluessel = tresor.schluesselbund_lesen()
+        if schluessel is None:
+            return "Budget findet seinen Schlüssel nicht im Schlüsselbund."
+        tresor.entsperren_mit(schluessel, buch.DATA)
+    return None
+
+
 def laufende_instanz():
     """Adresse eines schon laufenden Budget mit denselben Daten, sonst None."""
     try:
@@ -199,7 +456,10 @@ def fenster(url):
         return False
     try:
         webview.settings["ALLOW_DOWNLOADS"] = True
-        webview.create_window("Budget", url, width=1500, height=920, min_size=(380, 500))
+        # Hintergrund wie die Seite, damit beim Start nichts weiß aufblitzt (gesperrt: dunkel, die Vorgabe).
+        grund = "#f4f5f7" if budget.design()["modus"] == "hell" else "#0a0a0b"
+        webview.create_window("Budget", url, width=1500, height=920, min_size=(380, 500), maximized=True,
+                              background_color=grund)
         webview.start()
         return True
     except Exception as ex:  # z. B. fehlende WebView2-Laufzeit unter Windows
@@ -209,7 +469,10 @@ def fenster(url):
 
 def main():
     buch.DATA.mkdir(parents=True, exist_ok=True)
+    tresor.aktiv = sys.platform == "darwin" and os.environ.get("BUDGET_TRESOR", "1") != "0"
+    claude_mcp.vorab = mcp_vorab
     if "--mcp" in sys.argv:
+        claude_mcp.danach = tresor.sperren  # der Dienst behält den Datenschlüssel nur während eines Aufrufs
         i = sys.argv.index("--schluessel") + 1 if "--schluessel" in sys.argv else 0
         return claude_mcp.dienst(sys.argv[i] if 0 < i < len(sys.argv) else "")
     schon = laufende_instanz()
@@ -221,7 +484,10 @@ def main():
     port = server.server_address[1]
     budget.json_speichern(INSTANZ, {"port": port, "token": DesktopHandler.token, "pid": os.getpid()})
     threading.Thread(target=budget.faellige_schleife, daemon=True).start()
-    bank.aufraeumen()
+    if tresor.aktiv:
+        threading.Thread(target=sperr_wache, daemon=True).start()
+    if not tresor.aktiv:
+        bank.aufraeumen()
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{port}/start?t={DesktopHandler.token}"
     if fenster(url):

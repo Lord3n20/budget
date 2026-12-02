@@ -16,7 +16,7 @@ erste Ausgabenkategorie mit „Gebühr“ im Namen (am liebsten „…Ordergebü
 
 ## Übersicht (Board)
 
-Übersicht und Berichte sind ein Reiter: auf großen Bildschirmen (ab 1500 × 760) ein Board ohne Seiten-Scrollen,
+Übersicht und Berichte sind ein Reiter („Monat“): ab 1280 px Breite ein Board mit festen Zeilenhöhen, die Seite scrollt;
 Karten scrollen bei Bedarf in sich; schmal stapelt sich alles. Bis 700 px Breite (Handy) ist alles dichter: Reiter
 umbrechend statt abgeschnitten, Kacheln zweispaltig, Kategorien mit Betrag und Ø in einer Zeile und dem Balken darunter. Oben Konten (mit Kachel „Depot“; alles im Depot zählt als erspart) und
 der Zeitraum („Gesamt“ oder ein Monat) mit Kacheln, darunter Geldfluss (Sankey), Kategorien gegen den Ø aller
@@ -27,6 +27,44 @@ Was ins Depot geht oder dort liegt, zählt als erspart: Im Geldfluss teilt sich 
 Konto“, das Sparziel misst sich am Gesamtvermögen bzw. am ganzen „Übrig“, eine Lücke steht rot gestrichelt darunter. Das Sparpotenzial aus dem Monatsbericht steht gestrichelt unter „Übrig“;
 haben Vorschläge eine Kategorie, ist der Teil dort gestreift markiert. Claude liefert
 nur ein kurzes Fazit und die Sparvorschläge, die Sparquote und der Vergleich mit den Einnahmen entstehen nur im Panel.
+
+## Tage, Jahr, Konten, Budgets (0.27.0)
+
+Ein Panel für alles (`panel.html`), im Add-on und im Desktop-Programm. Nur Verschlüsselung und Sperre gibt es
+allein im Desktop-Programm.
+
+Reiter „Tage“ und „Jahr“ neben „Monat“, dazu „Konten“ (Kontostände und Vermögen am Monatsende). „Was dich ein Tag kostet“
+verteilt Fixkosten auf die Tage ihres Monats. Fix-Kategorien und Budgets je Kategorie stehen in den Einstellungen; ohne
+Einstellung zählen „Wohnen“, „Abos“ und „Versicherungen & Gebühren“ als fest. Für Durchschnitte in diesen Ansichten gilt der letzte Tag mit
+Buchungen als heute; Analyse und Berichte der lokalen KI rechnen bis zum heutigen Datum.
+
+## Was als gespart zählt
+
+Einstellungen → „Was als gespart zählt“: ein Schalter je Aktiva-Konto, gespeichert nach Konto-ID in `einstellungen.json`
+(`gespart_konten`). Ohne eigene Auswahl zählen im Add-on Konten unter „…:Depot:…“, im Desktop-Programm zusätzlich ein Konto
+„…:Depot“. Der erste Schalter übernimmt diese Regel als Anfang; neue Konten folgen weiter der Regel. Die Bewertung mit Kursen
+(Reiter Depot) und das Sparziel (ganzes Vermögen) hängen nicht daran.
+
+## Oberfläche anpassen
+
+Mit ✎ (neben den Reitern, auf dem Handy unten rechts) oder Einstellungen → Oberfläche beginnt das Bearbeiten: Karten der
+Übersicht ziehen, an der Ecke vergrößern, mit ✕ entfernen und über „+ Karte hinzufügen“ zurückholen; Reiter ebenso. Es geht
+mit Maus, Finger, Knöpfen und Tastatur. Laptop und Handy (bis 700 px) haben je eine eigene Anordnung und einen Startreiter,
+gespeichert in `einstellungen.json` (`oberflaeche`). Entfernt wird nur die Anzeige. „Einstellungen“ bleibt immer da, offene
+Vorschläge von Claude auch. Eine kaputte Anordnung führt zur Vorgabe.
+
+## Import und Export als CSV
+
+Im Format des GnuCash-Buchungsexports oder zweiteilig, auf den Tag genau, mit Vorschau und Duplikatprüfung. Im selben Reiter
+lassen sich Buchungen eines Zeitraums löschen; das Buch davor bleibt als Version. Beträge wie „1.500“ ohne Cent werden
+abgelehnt, weil sie zweideutig sind.
+
+## Verschlüsselung (nur Desktop-Programm auf macOS)
+
+Alle Daten mit AES-256-GCM, der Schlüssel liegt im Schlüsselbund und wird mit Touch ID oder Mac-Passwort freigegeben. Ohne
+Bestätigung hilft nur der Wiederherstellungsschlüssel; geht beides verloren, sind die Daten verloren. Solange gesperrt ist,
+kommt auch Claude an nichts. Ohne Maus oder Tastatur sperrt das Panel nach 10 Minuten. Der Server sperrt selbst nach
+15 Minuten (er prüft alle 5 Sekunden), z. B. wenn das Fenster im Hintergrund angehalten wurde. Add-on, Windows und Linux sind unverschlüsselt. Einzelheiten in `desktop/tresor.py`.
 
 ## Darstellung
 
