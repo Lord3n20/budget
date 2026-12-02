@@ -81,8 +81,7 @@ def anfrage(url, daten=None, methode=None):
 
 
 def modus(desktop):
-    """Add-on (aus) oder Desktop-Programm (an); das Importieren von budget_desktop schaltet es sonst für alle Tests an."""
-    budget.DESKTOP = depot.FLACHES_DEPOT = desktop
+    """Add-on (aus) oder Desktop-Programm (an): nur dort läuft der Dateizugriff über den Tresor."""
     if desktop:
         tresor.einhaengen()
     else:
@@ -155,9 +154,8 @@ class Buchhaltung(Basis):
         self.assertEqual(buch.lokales_datum("2026-10-06 22:30:00 +0000"), date(2026, 10, 7))
 
 
-class DesktopAuswertung(Basis):
-    """Tage, Jahr, Budgets und Darstellung: nur im Desktop-Programm."""
-    desktop = True
+class Auswertung(Basis):
+    """Tage, Jahr, Budgets und Darstellung: überall."""
 
     def test_jahresuebersicht_je_monat(self):
         buch.buchen("einnahme", "2026-10-30", "Unterstützung", GIRO, [{"konto": EINK, "betrag": 80000}])
@@ -213,6 +211,18 @@ class DesktopAuswertung(Basis):
         k = {x["pfad"]: x for x in budget.monat("2026-11")["kategorien"]}
         self.assertEqual(k["Ausgaben:Lebensmittel"]["budget"], 30000)
 
+    def test_analyse_und_ki_rechnen_bis_heute(self):
+        import lokal_ki
+        # Letzte Buchung im Oktober: das Panel rechnet bis dahin, Analyse und Berichte wie bisher bis heute.
+        for d in ("2026-08-05", "2026-09-05", "2026-10-05"):
+            buch.buchen("ausgabe", d, "Laden", GIRO, [{"konto": LEB, "betrag": 3000}])
+        jetzt = date.today().strftime("%Y-%m")
+        self.assertEqual(budget.analyse("gesamt")["monate"][0], jetzt)
+        self.assertNotIn("2026-10", budget.monat("gesamt")["schnitt_monate"])
+        if jetzt > "2026-10":
+            self.assertIn("2026-10", budget.gesamtmonat()["schnitt_monate"])
+            self.assertIn(f"bis {jetzt}", lokal_ki.gesamt_eingabe())
+
     def test_reiter_und_modus(self):
         url = starten(budget.Handler)
         e = f"{url}/api/einstellungen"
@@ -225,42 +235,44 @@ class DesktopAuswertung(Basis):
         self.assertEqual(json.loads(anfrage(e)[1])["reiter_aus"], ["analyse", "depot"])
 
 
-class AddonWieBisher(Basis):
-    """Ohne Desktop-Programm: Panel, Antworten und Auswertung ohne die Desktop-Teile."""
+class AddonOhneTresor(Basis):
+    """Dasselbe Panel überall; Tresor und Sperre gibt es nur im Desktop-Programm."""
 
-    def test_keine_desktop_teile(self):
-        buch.buchen("ausgabe", "2026-10-02", "Miete", GIRO, [{"konto": LEB, "betrag": 40000}])
-        # Auch wenn die Einstellungen schon Desktop-Werte enthalten, gelten sie hier nicht.
-        buch.json_speichern(budget.EINSTELLUNGEN, {"fix_kategorien": ["Ausgaben:Lebensmittel"], "budgets": {"Ausgaben:Lebensmittel": 1}})
+    def test_kein_tresor_im_addon(self):
         url = starten(budget.Handler)
-        for pfad in ("tage", "jahr", "daten/zaehlen", "daten/export", "daten/loeschen?von=2026-01-01&bis=2026-12-31"):
-            self.assertEqual(anfrage(f"{url}/api/{pfad}")[0], 404, pfad)
-        for pfad in ("daten/loeschen", "daten/import", "daten/pruefen"):
-            self.assertEqual(anfrage(f"{url}/api/{pfad}", {})[0], 404, pfad)
-        self.assertEqual(len(buch.lesen()[1]), 2)
-        self.assertNotIn("datenstand", budget.stand())
-        self.assertNotIn("depot", budget.stand()["konten"][0])
-        m = budget.monat("2026-10")
-        self.assertNotIn("fix_kategorien", m)
-        self.assertNotIn("budget", m["kategorien"][0])
-        self.assertEqual((budget.bericht("2026-10")["fix"], budget.bericht("2026-10")["gross"]), (0, 40000))
-        self.assertEqual(budget.messmonate(*buch.lesen())[-1], date.today().strftime("%Y-%m"))
         seite = anfrage(f"{url}/")[1]
-        self.assertNotIn("data-modus", seite)
-        self.assertNotIn('data-t="jahr"', seite)
-        konto = {"pfad": "Aktiva:Depot", "platzhalter": False, "typ": "ASSET"}
-        self.assertFalse(depot.ist_position(konto))
+        for wort in ("api/tresor", "trSperren", "Wiederherstellungsschl", "BUDGET_DESKTOP = true"):
+            self.assertNotIn(wort, seite)
+        self.assertEqual(anfrage(f"{url}/api/tresor")[0], 404)
+        for pfad in ("sperren", "einrichten", "entsperren", "schluessel"):
+            self.assertEqual(anfrage(f"{url}/api/tresor/{pfad}", {})[0], 404)
+        for pfad in ("tage", "jahr", "daten/zaehlen"):
+            self.assertEqual(anfrage(f"{url}/api/{pfad}")[0], 200, pfad)
 
     def test_startet_ohne_desktop_ordner(self):
         import subprocess
         with tempfile.TemporaryDirectory() as ziel:
-            for f in ("budget.py", "buch.py", "ausgaben.py", "bank.py", "depot.py", "lokal_ki.py", "panel.html"):
+            for f in ("budget.py", "buch.py", "ausgaben.py", "bank.py", "csvdaten.py", "depot.py", "lokal_ki.py", "panel.html"):
                 shutil.copy(Path(__file__).with_name(f), ziel)
-            code = ("import budget, sys; s = budget.stand(); "
-                    "assert not {'tresor', 'csvdaten'} & set(sys.modules); print(s['vermoegen'])")
+            code = ("import budget, sys; s = budget.stand(); assert 'tresor' not in sys.modules; print(s['vermoegen'])")
             r = subprocess.run([sys.executable, "-B", "-c", code], cwd=ziel, capture_output=True, text=True,
                                env={**os.environ, "BUDGET_DATA": str(TMP)})
             self.assertEqual(r.stdout.strip(), "1111110", r.stderr)
+
+    def test_claude_kommt_nicht_an_die_neuen_wege(self):
+        buch.json_speichern(budget.EINSTELLUNGEN, {"budgets": {"Ausgaben:Lebensmittel": 4321}})
+        url = starten(ausgaben.Handler)
+        for pfad in ("/api/tage", "/api/jahr", "/api/daten/export", "/werkzeug/jahr", "/werkzeug/tage", "/werkzeug/export"):
+            self.assertEqual(anfrage(f"{url}{pfad}", {})[0], 404, pfad)
+        for w in ("kategorien_und_zahlkonten", "ausgaben_lesen", "wiederkehrende_ausgaben"):
+            self.assertNotIn("43.21", anfrage(f"{url}/werkzeug/{w}", {})[1])
+
+    def test_gespeicherte_daten_von_0_26(self):
+        alt = {"sparziel": 1000, "sparziel_datum": "2027-01-01", "design": "custom", "farben": {"akzent": "#123456"},
+               "ki_hinweise": "Kurz.", "ki_anweisungen": {"depot": "Kurz."}}
+        buch.json_speichern(budget.EINSTELLUNGEN, alt)
+        e = json.loads(anfrage(f"{starten(budget.Handler)}/api/einstellungen")[1])
+        self.assertEqual({k: e[k] for k in alt}, alt)
 
 
 class Wiederkehrend(Basis):
@@ -545,9 +557,9 @@ class Darstellung(Basis):
         self.assertEqual(anfrage(f"{self.url}/api/einstellungen", {"farben": {"fremd": "#000000"}}, "PUT")[0], 400)
         e = json.loads(anfrage(f"{self.url}/api/einstellungen")[1])
         self.assertEqual((e["design"], e["farben"], e["sparziel"]), ("standard", {"akzent": "#123456"}, 1000))
-        self.assertNotIn("modus", e)
+        self.assertEqual(e["modus"], "dunkel")
         seite = anfrage(f"{self.url}/")[1]
-        self.assertIn('data-design="standard" style="--c-akzent: #123456;"', seite)
+        self.assertIn('data-design="standard" data-modus="dunkel" style="--c-akzent: #123456;"', seite)
         anfrage(f"{self.url}/api/einstellungen", {"sparziel": "", "sparziel_datum": ""}, "PUT")
         self.assertEqual(json.loads(anfrage(f"{self.url}/api/einstellungen")[1])["farben"], {"akzent": "#123456"})
         anfrage(f"{self.url}/api/einstellungen", {"farben": None}, "PUT")
@@ -587,7 +599,7 @@ class Panel(Basis):
         self.assertEqual(sum(d["schnitt_verlauf"]), round(500 / len(d["schnitt_monate"])))
         self.assertEqual(sum(d["schnitt_einnahmen"]), 0)
         g = budget.bericht("gesamt")
-        monate = budget.messmonate(*buch.lesen())
+        monate = budget.messmonate(*buch.lesen(), budget.datenstand(*buch.lesen()))
         self.assertEqual(monate[:2], ["2026-09", "2026-10"])
         self.assertEqual([t["titel"] for t in g["trend"]], monate)
         self.assertEqual((g["gesamt"], g["einnahmen"], g["vergleich"], g["verlauf"]), (58800 + 500, 80000, 0, []))
@@ -1580,7 +1592,6 @@ class Verschluesselung(Basis):
 
 class CsvDaten(Basis):
     """Import/Export als CSV im GnuCash-Format, auf den Tag genau."""
-    desktop = True
 
     def setUp(self):
         super().setUp()

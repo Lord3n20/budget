@@ -45,14 +45,12 @@ import budget  # noqa: E402
 import tresor  # noqa: E402
 
 tresor.einhaengen()
-budget.DESKTOP = budget.depot.FLACHES_DEPOT = True  # Ansicht, Auswertung und Werkzeuge, die es im Add-on nicht gibt
 
 budget.DESIGN_STANDARD = "standard"  # eigene Farben nur auf Wunsch (Einstellungen → Darstellung)
 import claude_mcp  # noqa: E402
 
 KEKS = "budget_sitzung"
 LEERLAUF = 300  # Sekunden ohne Anfrage, nach denen das Programm im Browser-Betrieb endet
-PANEL = (Path(sys._MEIPASS) / "desktop-panel" if getattr(sys, "frozen", False) else Path(__file__).resolve().parent) / "panel.html"
 INSTANZ = buch.DATA / "instanz.json"
 SPERRE_NACH = 15 * 60  # Sekunden ohne Bedienung, nach denen der Server von sich aus sperrt (das Panel nach 10 Minuten)
 BEDIENT = "X-Budget-Bedient"  # schickt das Panel mit: Sekunden seit der letzten Eingabe mit Maus oder Tastatur
@@ -223,7 +221,7 @@ class DesktopHandler(budget.Handler):
         return super().anlegen()
 
     def panel(self):
-        text = budget.mit_design(PANEL.read_text(encoding="utf-8"))
+        text = budget.mit_design(budget.PANEL.read_text(encoding="utf-8"))
         text = text.replace("Sie bleibt auf diesem Server, Claude bekommt nur Ausgaben zu sehen.",
                             "Sie bleibt auf diesem Rechner.")
         text = text.replace('<div data-seite="einstellungen">', '<div data-seite="einstellungen">' + CLAUDE_KARTE, 1)
