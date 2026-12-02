@@ -396,12 +396,23 @@
   .board.dash [data-karte] { grid-row: span var(--h) !important; grid-column: span var(--b) !important; margin: 0; min-height: 0; overflow: auto;
     display: flex; flex-direction: column; position: relative; }
   .board.dash [data-karte].tageskosten { display: grid; }
+  .board.dash [data-karte].tageskosten.schmal { grid-template-columns: minmax(0, 1fr); }
   .board.dash [data-karte].karte-weg { display: none; }
   .board.dash .fuell { flex: 1 1 0; min-height: 140px; }
   .board.dash .feldkarte { height: auto; }
   .board.dash #bFluss > svg { max-height: calc(100% - 26px); }
   .board.dash .kacheln { grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); }
   .board.dash.alles-weg::after { content: "Alle Karten sind entfernt. Mit ✎ holst du sie zurück."; grid-column: 1 / -1; color: var(--muted); }
+  /* Tagestipp in „Was dich ein Tag kostet“; schmale Karten stapeln. */
+  .tk-tipp { grid-column: 1 / -1; min-width: 0; container-type: inline-size; border-top: 1px solid var(--line); padding-top: 12px; margin-top: 4px; }
+  .tk-tipp .kopf { margin-bottom: 6px; flex-wrap: wrap; }
+  .tk-text { margin: 0 0 8px; max-width: 90ch; line-height: 1.5; }
+  .tk-schritt { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 4px 16px; align-items: center; padding: 7px 0; border-top: 1px solid var(--line); }
+  .tk-schritt > div > span, .tk-schritt small { display: block; font-size: 0.82rem; font-weight: 400; overflow-wrap: anywhere; }
+  .tk-schritt .ab { color: var(--plus); }
+  .tk-daumen { display: inline-flex; gap: 4px; }
+  .tk-fuss { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 16px; border-top: 1px solid var(--line); padding-top: 9px; }
+  @container (max-width: 520px) { .tk-schritt { grid-template-columns: minmax(0, 1fr) auto; } .tk-schritt > div { grid-column: 1 / -1; } .tk-schritt .zahl { text-align: left; } }
   .gespart-zeile { display: flex; flex-direction: row; justify-content: space-between; align-items: center; gap: 12px; padding: 7px 0; border-top: 1px solid var(--line); color: var(--text); font-size: 0.9rem; }
   .gespart-zeile span { min-width: 0; overflow-wrap: anywhere; }
   .gespart-zeile input { width: 20px; height: 20px; margin: 0; flex: none; }
@@ -889,6 +900,7 @@ const laufendM = () => plusTag(DATENSTAND, 1).slice(0, 7);  // der noch unvollst
 const tageBis = (von, bis) => Math.max(0, Math.round((new Date(`${bis}T12:00:00`) - new Date(`${von}T12:00:00`)) / 864e5) + 1);
 const monatsEnde = (iso) => `${iso.slice(0, 7)}-${String(new Date(+iso.slice(0, 4), +iso.slice(5, 7), 0).getDate()).padStart(2, "0")}`;
 async function ladeAlles({ formulare = true } = {}) {
+  tippLaden();
   const s = await api("api/stand");
   DATENSTAND = s.datenstand || heute();
   gespartEigen = !!s.gespart_eigen;
@@ -2084,6 +2096,38 @@ const tageLaden = sicher(async () => {
 // „Was dich ein Tag kostet“ (Tage, Monat, Jahr): große Tageszahl mit Fix/variabel, daneben die Kategorien als
 // beschrifteter Balken und Liste. liste: [{pfad, betrag (Cent pro Tag), fix}], klick(pfad) optional.
 const KAT_FARBEN = ["var(--s1)", "var(--s2)", "var(--s3)", "var(--s4)", "#a06cd5", "#e05d8c", "#5fb3c9", "#8a9a5b", "#c9a26b", "#7f8fa6", "#d4789c", "#6aa0d8", "#b9b25a", "#9a7fd1"];
+// Tagestipp der lokalen KI: steht in allen drei Karten; ohne KI oder ohne Tipp fehlt der Bereich.
+let tkTipp = null, tkTippUhr = 0;
+async function tippLaden() {
+  clearTimeout(tkTippUhr);
+  try { tkTipp = await api("api/tagestipp"); } catch (e) { return; }
+  ["#bTageskosten", "#tProTag", "#jTageskosten"].forEach(tippZeichnen);
+  if (tkTipp.tipp && tkTipp.laeuft) tkTippUhr = setTimeout(tippLaden, 30000);
+}
+function tippZeichnen(ziel) {
+  const karte = $(ziel), t = tkTipp?.tipp;
+  let box = karte.querySelector(".tk-tipp");
+  if (!t || !karte.querySelector(".tk-zahl")) { box?.remove(); return; }
+  if (!box) { box = document.createElement("div"); box.className = "tk-tipp"; karte.append(box); }
+  const b = tkTipp.bewertungen || {};
+  box.innerHTML = `<div class="kopf"><b>So wird ein Tag günstiger</b><span class="gedaempft">Tipp der lokalen KI vom ${esc(zeitpunkt(t.erstellt))}</span></div>
+    <p class="tk-text">${esc(t.text)}</p>
+    <div class="tk-schritte">${t.schritte.map((s, i) => `<div class="tk-schritt"><div><b>${esc(kurz(s.kategorie))}</b>${s.was ? `<span class="gedaempft">${esc(s.was)}</span>` : ""}</div>
+      <span class="zahl"><b class="ab">−${esc(eur(s.betrag))}</b><small class="gedaempft">von ${esc(eur(s.heute))} pro Tag (${s.anteil} %)</small></span>
+      <span class="tk-daumen"><button type="button" class="klein" data-i="${i}" data-wert="1" aria-pressed="${b[s.kategorie] === 1}" aria-label="${esc(kurz(s.kategorie))}: guter Vorschlag">👍</button><button type="button" class="klein" data-i="${i}" data-wert="-1" aria-pressed="${b[s.kategorie] === -1}" aria-label="${esc(kurz(s.kategorie))}: passt nicht">👎</button></span></div>`).join("")}</div>
+    <div class="tk-fuss"><span><b>Zusammen rund ${esc(eur(t.summe))} pro Tag weniger</b> <span class="gedaempft">≈ ${esc(eur0(t.summe * 7))} pro Woche · ${esc(eur0(t.summe * 30.44))} pro Monat. Ohne Fixkosten, aus den Daten vom ${esc(dmy(t.von))} bis ${esc(dmy(t.bis))}.</span></span>
+      <button type="button" class="klein tk-neu"${tkTipp.laeuft ? " disabled" : ""}>${tkTipp.laeuft ? "Lokale KI schreibt gerade …" : "neu schreiben"}</button></div>`;
+  box.querySelector(".tk-neu").onclick = sicher(async () => {
+    await api("api/tagestipp/neu", json("POST", {}));
+    toast("Die lokale KI schreibt einen neuen Tipp, das kann dauern");
+    await tippLaden();
+  });
+  box.querySelectorAll("[data-wert]").forEach((k) => (k.onclick = sicher(async () => {
+    const s = t.schritte[+k.dataset.i], neu = b[s.kategorie] === +k.dataset.wert ? 0 : +k.dataset.wert;
+    await api("api/tagestipp/bewertung", json("POST", { erstellt: t.erstellt, kategorie: s.kategorie, wert: neu }));
+    await tippLaden();
+  })));
+}
 function tageskostenZeichnen(ziel, { titel, liste, hinweis = "", klick = null }) {
   const box = $(ziel), l = liste.filter((k) => k.betrag > 0).sort((a, b) => b.betrag - a.betrag);
   const summe = l.reduce((a, k) => a + k.betrag, 0), fix = l.filter((k) => k.fix).reduce((a, k) => a + k.betrag, 0);
@@ -2097,7 +2141,8 @@ function tageskostenZeichnen(ziel, { titel, liste, hinweis = "", klick = null })
     + `<div><div class="protag-stapel">${l.map((k, i) => `<div style="flex:${k.betrag} 0 0;background:${farbe(i)}" data-i="${i}">${pz(k.betrag) >= 8 ? `<span>${esc(kurz(k.pfad))}</span>` : ""}</div>`).join("")}</div>`
     + `<div class="protag-liste">${l.map((k, i) => `<div class="protag-zeile" data-i="${i}"${klick ? ` tabindex="0"` : ""}><i style="background:${farbe(i)}"></i><span>${esc(kurz(k.pfad))}${k.fix ? ' <small class="gedaempft">fix</small>' : ""}</span>`
       + `<span class="zahl">${esc(eur(k.betrag))}</span><span class="anteil">${pz(k.betrag)} %</span></div>`).join("")}</div></div>`;
-  box.querySelectorAll("[data-i]").forEach((el) => {
+  tippZeichnen(ziel);
+  box.querySelectorAll(".protag-stapel [data-i], .protag-liste [data-i]").forEach((el) => {
     const k = l[+el.dataset.i];
     hover(el, kurz(k.pfad), [[eur(k.betrag), "pro Tag"], [eur(k.betrag * 7), "pro Woche"], [eur(k.betrag * 30.44), "pro Monat"], [`${pz(k.betrag)} %`, "der Tageskosten"]]);
     if (klick) {
@@ -2527,6 +2572,7 @@ function uiAnwenden() {
   a.karten.forEach((k, i) => {
     const el = karteEl(k.id);
     el.classList.toggle("karte-weg", eigen && a.kartenWeg.has(k.id));
+    el.classList.toggle("schmal", eigen && !HANDY.matches && k.b <= 6);
     el.style.order = eigen ? i + 1 : "";
     if (eigen) { el.style.setProperty("--b", schmal ? Math.max(6, k.b) : k.b); el.style.setProperty("--h", k.h); }
     else { el.style.removeProperty("--b"); el.style.removeProperty("--h"); }

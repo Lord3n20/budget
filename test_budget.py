@@ -306,6 +306,179 @@ class Oberflaeche(Basis):
         self.assertNotIn("karten_weg", anfrage(f"{c}/werkzeug/kategorien_und_zahlkonten", {})[1])
 
 
+class Tagestipp(Basis):
+    """Der Tipp der lokalen KI: Die KI nennt Kategorie und Anteil, alle Beträge rechnet die App."""
+
+    GUT = {"tipp": "Viele kleine Schritte helfen. Kauf einmal pro Woche weniger ein.",
+           "schritte": [{"kategorie": "Ausgaben:Lebensmittel", "anteil": 10, "was": "Plan die Einkäufe."},
+                        {"kategorie": "ausgaben:freizeit", "anteil": 20, "was": "Einmal mehr zu Hause."}]}
+
+    def setUp(self):
+        super().setUp()
+        import lokal_ki
+        self.ki = lokal_ki
+        lokal_ki.URL = starten(FalscheKI.handler())
+        self.addCleanup(setattr, lokal_ki, "URL", "")
+        FalscheKI.anfragen.clear()
+        self.antwort(self.GUT)
+        self.frei = buch.konto_anlegen("Freizeit", AUSG)
+        self.wohn = buch.konto_anlegen("Wohnen", AUSG)
+        for m in ("09", "10", "11"):
+            buch.buchen("ausgabe", f"2026-{m}-01", "Wohnung", GIRO, [{"konto": self.wohn, "betrag": 30000}])
+            buch.buchen("ausgabe", f"2026-{m}-05", "Laden", GIRO, [{"konto": LEB, "betrag": 9100}])
+            buch.buchen("ausgabe", f"2026-{m}-30", "Kino", GIRO, [{"konto": self.frei, "betrag": 1820}])
+        self.url = starten(budget.Handler)
+
+    @staticmethod
+    def antwort(wert):
+        FalscheKI.tipp = wert if isinstance(wert, str) else json.dumps(wert)
+
+    def stand(self):
+        return json.loads(anfrage(f"{self.url}/api/tagestipp")[1])
+
+    def warten(self):
+        for _ in range(200):
+            if not self.ki.laeuft():
+                return
+            time.sleep(0.02)
+
+    def test_guter_tipp(self):
+        self.assertEqual(self.stand(), {"tipp": None})
+        self.assertTrue(self.ki.tipp_erstellen())
+        t = self.stand()["tipp"]
+        self.assertEqual((t["von"], t["bis"], t["tage"]), ("2026-09-01", "2026-11-30", 91))
+        # 3 × 91 € / 91 Tage = 3,00 €; 3 × 18,20 € / 91 Tage = 0,60 €. Summe aus den gezeigten Beträgen.
+        self.assertEqual([(s["kategorie"], s["heute"], s["anteil"], s["betrag"]) for s in t["schritte"]],
+                         [("Ausgaben:Lebensmittel", 300, 10, 30), ("Ausgaben:Freizeit", 60, 20, 12)])
+        self.assertEqual(t["summe"], 42)
+        self.assertEqual(t["text"], self.GUT["tipp"])
+
+    def test_was_die_ki_bekommt(self):
+        buch.json_speichern(budget.EINSTELLUNGEN, {"ki_profil": "Testperson", "ki_hinweise": "Kino bleibt.",
+                                                   "ki_anweisungen": {"bericht": "Einkäufe im Laden sind kein Sparpotenzial."}})
+        self.ki.bewerten("2026-10", "Weniger Snacks", -1)
+        self.ki.tipp_erstellen()
+        self.ki.tipp_bewerten(self.stand()["tipp"]["erstellt"], "Ausgaben:Freizeit", -1)
+        self.ki.tipp_erstellen()
+        system, nutzer = FalscheKI.anfragen[-1]
+        for teil in ("Testperson", "Kino bleibt.", "Einkäufe im Laden sind kein Sparpotenzial.", "Weniger Snacks", "nicht passten",
+                     "- Ausgaben:Lebensmittel: 3.00", "- Ausgaben:Wohnen: ", "- 2026-10: Lebensmittel 91, Freizeit 18",
+                     "| 2026-11-05 | Laden | 91.00"):
+            self.assertIn(teil, nutzer)
+        for geheim in ("GEHEIM", "9876", "Vermögen", "Kontostände"):
+            self.assertNotIn(geheim, system + nutzer)
+
+    def test_erfundenes_und_unmoegliches_faellt_weg(self):
+        self.antwort({"tipp": "Du sparst 500 € im Jahr. Das sind 12 Prozent. Geh langsam vor.", "schritte": [
+            {"kategorie": "Ausgaben:Erfunden", "anteil": 10, "was": "x"}, {"kategorie": "Ausgaben:Wohnen", "anteil": 10, "was": "fix"},
+            {"kategorie": "Ausgaben:Lebensmittel", "anteil": 10, "was": "Das bringt 3 Euro. Koch öfter selbst."},
+            {"kategorie": "Ausgaben:Lebensmittel", "anteil": 20, "was": "doppelt"}, "quatsch", {"kategorie": "Ausgaben:Freizeit", "anteil": 500},
+            {"kategorie": "Ausgaben:Freizeit", "anteil": True}, {"kategorie": "Ausgaben:Freizeit", "anteil": "20"},
+            {"kategorie": "Ausgaben:Freizeit", "anteil": -5}, {"kategorie": "Ausgaben:Freizeit", "anteil": 12.4, "was": 7}]})
+        self.ki.tipp_erstellen()
+        t = self.stand()["tipp"]
+        self.assertEqual(t["text"], "Geh langsam vor.")
+        self.assertEqual([(s["kategorie"], s["was"]) for s in t["schritte"]],
+                         [("Ausgaben:Lebensmittel", "Koch öfter selbst."), ("Ausgaben:Freizeit", "7")])
+        self.assertEqual(t["summe"], sum(s["betrag"] for s in t["schritte"]))
+
+    def test_unbrauchbares_laesst_den_alten_tipp_stehen(self):
+        self.ki.tipp_erstellen()
+        alt = self.stand()["tipp"]
+        eins = self.GUT["schritte"][:1]
+        for kaputt in ("", "kein JSON", "{", "[]", "null", {"tipp": "x"}, {"tipp": 5, "schritte": []}, {"tipp": "x", "schritte": "y"},
+                       {"tipp": "Nur eine Stelle.", "schritte": eins}, {"tipp": "Nur 5 €.", "schritte": self.GUT["schritte"]},
+                       {"tipp": "Ungleich.", "schritte": eins + [{"kategorie": "Ausgaben:Freizeit", "anteil": 60, "was": "x"}]}):
+            self.antwort(kaputt)
+            with self.assertRaises(OSError, msg=kaputt):
+                self.ki.tipp_erstellen()
+            self.assertEqual(self.stand()["tipp"], alt)
+
+    def test_zu_wenig_daten_oder_nur_fixkosten(self):
+        buch.importieren(testbuch().encode())
+        self.assertFalse(self.ki.tipp_erstellen())
+        buch.buchen("ausgabe", "2026-11-03", "Laden", GIRO, [{"konto": LEB, "betrag": 800}])
+        buch.buchen("ausgabe", "2026-11-20", "Laden", GIRO, [{"konto": LEB, "betrag": 800}])
+        self.assertFalse(self.ki.tipp_erstellen())  # nur eine variable Kategorie
+        self.assertEqual(FalscheKI.anfragen, [])
+
+    def test_wann_er_entsteht(self):
+        montag = datetime(2026, 11, 30, 4)
+        jahr, woche, _ = date.today().isocalendar()
+        self.assertTrue(self.ki.tipp_faellig(montag))
+        self.assertFalse(self.ki.tipp_faellig(datetime(2026, 11, 30, 2)))  # nachts erst ab 3 Uhr
+        self.ki.tipp_lauf()
+        heute = datetime.now().replace(hour=12)
+        self.assertFalse(self.ki.tipp_faellig(heute))
+        z = buch.json_laden(self.ki.ZUSTAND, {})
+        buch.json_speichern(self.ki.ZUSTAND, {**z, "tipp_versuch": 0})
+        self.assertFalse(self.ki.tipp_faellig(heute))  # diese Woche schon da
+        buch.json_speichern(self.ki.ZUSTAND, {**z, "tipp_versuch": 0, "tipp_offen": True})
+        self.assertTrue(self.ki.tipp_faellig(heute))  # nach dem Monatsbericht
+        buch.json_speichern(self.ki.ZUSTAND, {"tipp_offen": True, "tipp_versuch": time.time() - 3600})
+        self.assertFalse(self.ki.tipp_faellig(heute))  # nach einem Versuch Abstand
+        # Ein Fehlversuch zählt als Versuch, der Wunsch bleibt offen.
+        buch.json_speichern(self.ki.ZUSTAND, {"tipp_offen": True})
+        self.antwort("kaputt")
+        with self.assertRaises(OSError):
+            self.ki.tipp_lauf()
+        z = buch.json_laden(self.ki.ZUSTAND, {})
+        self.assertTrue(z["tipp_offen"] and z["tipp_versuch"])
+        self.assertEqual(jahr, date.today().isocalendar()[0])
+
+    def test_nach_dem_monatsbericht_und_im_ablauf(self):
+        alt = self.ki.bericht_faellig, self.ki.depot_update_faellig, self.ki.tipp_faellig
+        self.addCleanup(lambda: [setattr(self.ki, n, f) for n, f in zip(("bericht_faellig", "depot_update_faellig", "tipp_faellig"), alt)])
+        self.ki.bericht_faellig, self.ki.depot_update_faellig = lambda j: "2026-11", lambda j: False
+        self.ki.tipp_faellig = lambda j: buch.json_laden(self.ki.ZUSTAND, {}).get("tipp_offen", False)
+        self.ki.monatliches()
+        self.assertTrue(FalscheKI.anfragen[-1][0].startswith("Du gibst einen kurzen Spartipp"))
+        self.assertTrue(self.stand()["tipp"])
+        self.assertNotIn("tipp_offen", buch.json_laden(self.ki.ZUSTAND, {}))
+
+    def test_oeffnen_startet_nichts_und_knopf(self):
+        for pfad in ("/", "/api/tagestipp", "/api/stand", "/api/analyse", "/api/tage", "/api/jahr"):
+            anfrage(f"{self.url}{pfad}")
+        self.assertEqual(FalscheKI.anfragen, [])
+        # Nie gleichzeitig mit einem anderen Lauf.
+        with self.ki._auftrag:
+            self.assertEqual(anfrage(f"{self.url}/api/tagestipp/neu", {})[0], 400)
+        self.assertEqual(anfrage(f"{self.url}/api/tagestipp/neu", {})[0], 200)
+        self.warten()
+        self.assertEqual((len(FalscheKI.anfragen), bool(self.stand()["tipp"])), (1, True))
+        self.ki.URL = ""
+        self.assertEqual(anfrage(f"{self.url}/api/tagestipp/neu", {})[0], 400)
+        self.assertEqual(self.stand(), {"tipp": None})  # ohne KI fehlt er, die Datei bleibt
+        self.assertTrue(self.ki.TIPP.exists())
+
+    def test_daumen(self):
+        self.ki.tipp_erstellen()
+        t = self.stand()["tipp"]
+
+        def daumen(**k):
+            return anfrage(f"{self.url}/api/tagestipp/bewertung", {"erstellt": t["erstellt"], "kategorie": "Ausgaben:Freizeit", "wert": 1, **k})[0]
+        self.assertEqual(daumen(), 200)
+        self.assertEqual(self.stand()["bewertungen"], {"Ausgaben:Freizeit": 1})
+        for kaputt in ({"wert": 5}, {"wert": True}, {"kategorie": "Ausgaben:Wohnen"}, {"erstellt": "x"}):
+            self.assertEqual(daumen(**kaputt), 400, kaputt)
+        self.assertEqual(daumen(wert=0), 200)
+        self.assertEqual(self.stand()["bewertungen"], {})
+
+    def test_claude_analyse_und_berichte_unveraendert(self):
+        c = starten(ausgaben.Handler)
+
+        def alles():
+            return ([anfrage(f"{c}/werkzeug/{w}", {}) for w in ("kategorien_und_zahlkonten", "ausgaben_lesen", "wiederkehrende_ausgaben")],
+                    self.ki.bericht_eingabe("2026-11"), self.ki.gesamt_eingabe(), anfrage(f"{self.url}/api/analyse")[1],
+                    anfrage(f"{self.url}/api/analyse?k=2026-11")[1])
+        vorher = alles()
+        self.ki.tipp_erstellen()
+        self.ki.tipp_bewerten(self.stand()["tipp"]["erstellt"], "Ausgaben:Freizeit", 1)
+        self.assertEqual(alles(), vorher)
+        for pfad in ("/api/tagestipp", "/werkzeug/tagestipp"):
+            self.assertEqual(anfrage(f"{c}{pfad}", {})[0], 404)
+
+
 class Gespart(Basis):
     """Was als gespart zählt: je Konto einstellbar, ohne Auswahl wie bisher (Add-on und Desktop je eigene Regel)."""
 
@@ -985,6 +1158,7 @@ class Kreditkarte(Basis):
 class FalscheKI:
     """Antwortet wie die App „KI (colibri)“, je nach Aufgabe im Systemtext."""
     anfragen = []
+    tipp = ""
 
     @staticmethod
     def handler():
@@ -1004,6 +1178,8 @@ class FalscheKI:
                 elif "Buchstabe" in system:
                     text = "\n".join(f"{i + 1}: {'a' if 'CAFE MUSTER' in z else 'keine'}"
                                       for i, z in enumerate(l for l in nutzer.splitlines() if "Umsatz:" in l))
+                elif system.startswith("Du gibst einen kurzen Spartipp"):
+                    text = FalscheKI.tipp
                 elif "Gesamtfazit" in system:
                     text = "<think>…</think>GEHEIMGESAMT: läuft."
                 elif "Depot-Update" in system:

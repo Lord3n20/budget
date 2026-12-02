@@ -38,6 +38,13 @@ verteilt Fixkosten auf die Tage ihres Monats. Fix-Kategorien und Budgets je Kate
 Einstellung zählen „Wohnen“, „Abos“ und „Versicherungen & Gebühren“ als fest. Für Durchschnitte in diesen Ansichten gilt der letzte Tag mit
 Buchungen als heute; Analyse und Berichte der lokalen KI rechnen bis zum heutigen Datum.
 
+## Tagestipp (0.28.0)
+
+In „Was dich ein Tag kostet“ zeigt die lokale KI, wie sich die Tageskosten über mehrere Kategorien senken lassen: einmal pro
+Woche (ab 3 Uhr) und nach jedem Monatsbericht, dazu „neu schreiben“. Die KI nennt nur Kategorie und Anteil. Die App prüft beides
+(nur echte variable Kategorien, 1 bis 60 %, ähnlich große Anteile) und rechnet die Beträge. Sätze mit Geldbeträgen oder Prozenten
+der KI fallen weg. Datei: `tagestipp.json`, 👍/👎 in `tagestipp_rueckmeldung.json`. Ohne KI oder ohne Tipp fehlt der Bereich.
+
 ## Was als gespart zählt
 
 Einstellungen → „Was als gespart zählt“: ein Schalter je Aktiva-Konto, gespeichert nach Konto-ID in `einstellungen.json`

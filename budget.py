@@ -830,6 +830,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.antwort(200, {**json_laden(EINSTELLUNGEN, {}), **design(), "ki": lokal_ki.an(), "oberflaeche": oberflaeche(),
                                       "gespart": gespart_liste(),
                                       "fix_kategorien": sorted(fix_kategorien(buch.lesen()[0])) if buch.vorhanden() else []})
+        if pfad == "/api/tagestipp":
+            return self.antwort(200, lokal_ki.tipp_stand())
         if pfad == "/api/analyse":
             return self.antwort(200, analyse(q.get("k", ["gesamt"])[0]))
         if pfad == "/api/daten/zaehlen":
@@ -869,6 +871,12 @@ class Handler(BaseHTTPRequestHandler):
             konten, buchungen = buch.neu_anlegen({"Girokonto": cent(daten.get("giro") or 0),
                                                   "Bargeld": cent(daten.get("bargeld") or 0)})
             return self.antwort(200, {"konten": konten, "buchungen": buchungen})
+        if pfad == "/api/tagestipp/neu":
+            lokal_ki.auftrag("tipp")
+            return self.antwort(200, {"ok": True})
+        if pfad == "/api/tagestipp/bewertung":
+            lokal_ki.tipp_bewerten(str(daten.get("erstellt") or ""), str(daten.get("kategorie") or ""), daten.get("wert"))
+            return self.antwort(200, {"ok": True})
         if pfad == "/api/analyse/neu":
             lokal_ki.auftrag(str(daten.get("ziel") or ""))
             return self.antwort(200, {"ok": True})

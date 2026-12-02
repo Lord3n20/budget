@@ -725,6 +725,180 @@ def gesamt_erstellen():
     json_speichern(GESAMT, {**aus, "erstellt": time.strftime("%Y-%m-%d %H:%M")})
 
 
+# ---------- Tagestipp: wie sich die Tageskosten über mehrere Kategorien senken lassen ----------
+
+TIPP = DATA / "tagestipp.json"  # nur der neueste
+TIPP_RUECKMELDUNG = DATA / "tagestipp_rueckmeldung.json"  # {Datum: {Kategorie: 1 | -1}}
+TIPP_MONATE = 3
+TIPP_MAX_ANTEIL = 60  # Prozent; mehr ist keine Senkung im Alltag mehr
+TIPP_ANWEISUNG = (
+    "Du gibst einen kurzen Spartipp zur Frage, was ein Tag kostet. Sprich die Person mit du an. Zeig, wie sich die Kosten pro Tag "
+    "gleichmäßig senken lassen: mit kleinen Schritten in mehreren Kategorien statt einer großen Kürzung an einer Stelle. Nimm nur "
+    "die variablen Kategorien aus der Liste, keine Fixkosten. Wähl Schritte, die zu den Buchungen passen und im Alltag machbar "
+    "sind. Halte dich an die Regeln für Berichte, die Angaben zur Person, die Hinweise und die Rückmeldungen: Was dort nicht als "
+    "Sparpotenzial gilt, schlägst du nicht vor. Ehrlich, ohne Vorwürfe. Nenne selbst keine Geldbeträge und keine Prozente, die "
+    "rechnet die App.")
+TIPP_FORMAT = (
+    'Antworte nur mit JSON in dieser Form: {"tipp": "...", "schritte": [{"kategorie": "Ausgaben:Lebensmittel", "anteil": 10, '
+    '"was": "..."}]}. "tipp": 2 bis 4 Sätze. "schritte": 2 bis 4 Schritte, jeder in einer anderen Kategorie, exakt wie in der '
+    'Liste. "anteil": um wie viel Prozent diese Kategorie sinken könnte, als Zahl von 1 bis 60, in allen Schritten ähnlich groß. '
+    '"was": ein Satz, was konkret zu tun ist.')
+
+
+def tipp_daten():
+    """Grundlage des Tipps: variable Kosten je Kategorie und Tag der letzten drei Monate mit Daten; None, wenn es zu wenig ist."""
+    import budget  # erst hier: budget importiert dieses Modul
+    if not buch.vorhanden():
+        return None
+    t = budget.tage("", TIPP_MONATE)
+    if len(t["tage"]) < 7:
+        return None
+    von, bis, anzahl = t["tage"][0]["datum"], t["tage"][-1]["datum"], len(t["tage"])
+    konten, _ = buch.lesen()
+    ist_fix, variabel, posten = budget.fix_regel(konten), {}, {}
+    for z in buch.ausgabezeilen(von, bis):
+        if ist_fix(z):
+            continue
+        for p in z["positionen"]:
+            variabel[p["kategorie"]] = variabel.get(p["kategorie"], 0) + p["betrag"]
+            posten.setdefault(p["kategorie"], []).append((p["betrag"], z["datum"], z["beschreibung"].strip()[:60]))
+    variabel = {k: v for k, v in variabel.items() if v >= anzahl}  # ab 1 Cent am Tag; Erstattungen überwiegen: fällt weg
+    if len(variabel) < 2:
+        return None
+    return {"von": von, "bis": bis, "tage": anzahl, "variabel": variabel, "posten": posten, "kategorien": t["kategorien"]}
+
+
+def tipp_eingabe(d):
+    n = d["tage"]
+    gesamt, var = sum(k["summe"] for k in d["kategorien"] if k["summe"] > 0), sum(d["variabel"].values())
+    teile = [f"Zeitraum {d['von']} bis {d['bis']} ({n} Tage). Kosten pro Tag: {gesamt / n / 100:.2f} EUR, davon variabel "
+             f"{var / n / 100:.2f} EUR.", "Variable Kategorien (EUR pro Tag), nur diese kommen infrage:"]
+    teile += [f"- {k}: {v / n / 100:.2f}" for k, v in sorted(d["variabel"].items(), key=lambda x: -x[1])]
+    fix = [k for k in d["kategorien"] if k["fix"] and k["summe"] > 0]
+    if fix:
+        teile.append("Fixkosten (EUR pro Tag, nicht kürzen):")
+        teile += [f"- {k['pfad']}: {k['summe'] / n / 100:.2f}" for k in fix]
+    ende = date.fromisoformat(d["bis"])
+    teile.append("Vergleich, Ausgaben je Monat und Kategorie (EUR, der letzte Monat kann unvollständig sein):")
+    for i in range(5, -1, -1):
+        m = buch.monat_plus(ende.replace(day=1), -i, 1).strftime("%Y-%m")
+        summen, anzahl = ausgaben.monatssummen(m)
+        if anzahl:
+            teile.append(f"- {m}: " + ", ".join(f"{k.split(':', 1)[-1]} {v / 100:.0f}" for k, v in
+                                                sorted(summen.items(), key=lambda x: -x[1]) if k in d["variabel"]))
+    teile.append("Beispielbuchungen je Kategorie (Datum | Beschreibung | EUR):")
+    for k in sorted(d["variabel"], key=lambda k: -d["variabel"][k])[:10]:
+        for betrag, datum, name in sorted(d["posten"][k], reverse=True)[:6]:
+            teile.append(f"- {k} | {datum} | {name} | {betrag / 100:.2f}")
+    teile.append("Regeln für Berichte (daraus gilt hier, was kein Sparpotenzial ist und wie du schreibst; Aufbau und Themen nicht):\n"
+                 + anweisung())
+    teile += rueckmeldung_zeilen()
+    gut, schlecht = [], []
+    for datum, je in sorted(json_laden(TIPP_RUECKMELDUNG, {}).items())[-12:]:
+        for kategorie, wert in je.items():
+            (gut if wert > 0 else schlecht).append(f"{kategorie} ({datum})")
+    if gut:
+        teile.append("Schritte früherer Tagestipps, die gut ankamen: " + "; ".join(gut))
+    if schlecht:
+        teile.append("Schritte früherer Tagestipps, die nicht passten (nicht wiederholen): " + "; ".join(schlecht))
+    alt = json_laden(TIPP, {}).get("text")
+    if alt:
+        teile.append(f"Dein letzter Tipp (nicht wörtlich wiederholen): {alt}")
+    return "\n".join(teile)
+
+
+def _ohne_betraege(text, hoechstens):
+    """Sätze mit Geldbetrag oder Prozent fallen weg: Solche Zahlen rechnet nur die App."""
+    saetze = re.split(r"(?<=[.!?])\s+", " ".join(str(text or "").split()))
+    zahl = re.compile(r"(?i)[€%]|\d\s*eur\b|\b(?:euro|cent|prozent)\b")
+    return " ".join(s for s in saetze if s and not zahl.search(s))[:hoechstens] if hoechstens else ""
+
+
+def _tipp_lesen(antwort, d):
+    """Prüft die Antwort: nur echte variable Kategorien, mögliche und ähnlich große Anteile; die Beträge rechnet die App."""
+    try:
+        roh = _json(antwort)
+        text, schritte = roh["tipp"], roh["schritte"]
+        if not isinstance(text, str) or not isinstance(schritte, list):
+            raise ValueError
+    except (ValueError, KeyError, TypeError):
+        raise OSError("KI: Tagestipp nicht lesbar")
+    nach_name, aus = {k.lower(): k for k in d["variabel"]}, []
+    for s in schritte:
+        if not isinstance(s, dict) or len(aus) == 4:
+            continue
+        kategorie, anteil = nach_name.get(str(s.get("kategorie") or "").strip().lower()), s.get("anteil")
+        if not kategorie or any(x["kategorie"] == kategorie for x in aus) or isinstance(anteil, bool) \
+                or not isinstance(anteil, (int, float)) or not 1 <= anteil <= TIPP_MAX_ANTEIL:
+            continue
+        heute = round(d["variabel"][kategorie] / d["tage"])
+        betrag = round(heute * anteil / 100)
+        if betrag >= 1:
+            aus.append({"kategorie": kategorie, "anteil": round(anteil), "heute": heute, "betrag": betrag,
+                        "was": _ohne_betraege(s.get("was"), 300)})
+    text = " ".join(re.split(r"(?<=[.!?])\s+", _ohne_betraege(text, 900))[:4])
+    if not text or len(aus) < 2:
+        raise OSError("KI: Tagestipp ohne brauchbare Schritte")
+    if max(s["anteil"] for s in aus) > 3 * min(s["anteil"] for s in aus):
+        raise OSError("KI: Tagestipp nicht gleichmäßig verteilt")
+    return {"text": text, "schritte": aus, "summe": sum(s["betrag"] for s in aus)}
+
+
+def tipp_erstellen():
+    """False, wenn es für einen Tipp zu wenige Daten gibt."""
+    d = tipp_daten()
+    if not d:
+        return False
+    system, daten = TIPP_ANWEISUNG + "\n\n" + TIPP_FORMAT, tipp_eingabe(d)
+    neu = _tipp_lesen(frage(system, daten, max_tokens=_platz(system, daten, hoechstens=4000), denken=True, timeout=6 * 3600), d)
+    jahr, woche, _ = date.today().isocalendar()
+    json_speichern(TIPP, {**neu, "von": d["von"], "bis": d["bis"], "tage": d["tage"], "woche": f"{jahr}-W{woche:02d}",
+                          "erstellt": time.strftime("%Y-%m-%d %H:%M")})
+    return True
+
+
+def tipp_faellig(jetzt):
+    """Einmal je Kalenderwoche (ab 3 Uhr) und nach jedem Monatsbericht; nach einem Versuch frühestens 6 Stunden später."""
+    z = json_laden(ZUSTAND, {})
+    if time.time() - z.get("tipp_versuch", 0) <= 6 * 3600:
+        return False
+    jahr, woche, _ = jetzt.date().isocalendar()
+    return bool(z.get("tipp_offen")) or jetzt.hour >= 3 and json_laden(TIPP, {}).get("woche") != f"{jahr}-W{woche:02d}"
+
+
+def tipp_lauf():
+    json_speichern(ZUSTAND, {**json_laden(ZUSTAND, {}), "tipp_versuch": time.time()})
+    zustand["bericht"] = "Tagestipp läuft"
+    if tipp_erstellen():
+        json_speichern(ZUSTAND, {k: v for k, v in json_laden(ZUSTAND, {}).items() if k != "tipp_offen"})
+        print("Tagestipp fertig")
+    zustand["bericht"] = ""
+
+
+def tipp_bewerten(erstellt, kategorie, wert):
+    """👍/👎 zu einem Schritt des gezeigten Tipps; 0 nimmt sie zurück."""
+    with lock:
+        t = json_laden(TIPP, {})
+        if wert not in (1, -1, 0) or isinstance(wert, bool) or not t or t.get("erstellt") != erstellt \
+                or kategorie not in [s["kategorie"] for s in t["schritte"]]:
+            raise BuchFehler("Dieser Tipp ist nicht mehr aktuell")
+        daten = json_laden(TIPP_RUECKMELDUNG, {})
+        je = daten.setdefault(erstellt, {})
+        if wert:
+            je[kategorie] = wert
+        else:
+            je.pop(kategorie, None)
+        json_speichern(TIPP_RUECKMELDUNG, {k: v for k, v in daten.items() if v})
+
+
+def tipp_stand():
+    """Fürs Panel; ohne KI oder ohne Tipp leer."""
+    t = json_laden(TIPP, {}) if an() else {}
+    if not t.get("schritte"):
+        return {"tipp": None}
+    return {"tipp": t, "laeuft": laeuft(), "bewertungen": json_laden(TIPP_RUECKMELDUNG, {}).get(t["erstellt"], {})}
+
+
 # Immer nur ein Bericht gleichzeitig (der Server hat wenig RAM): Schleife und Knopf im Reiter Analyse teilen sich das.
 _auftrag = threading.Lock()
 
@@ -737,7 +911,7 @@ def auftrag(ziel):
     """Von Hand: Monatsbericht für ziel (JJJJ-MM) und danach das Gesamtfazit, oder ziel == "gesamt" nur das Gesamtfazit."""
     if not an():
         raise BuchFehler("Ohne lokale KI geht das nicht")
-    if ziel != "gesamt" and not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", str(ziel)):
+    if ziel not in ("gesamt", "tipp") and not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", str(ziel)):
         raise BuchFehler("Monat (JJJJ-MM) oder gesamt angeben")
     if not buch.vorhanden():
         raise BuchFehler("Noch kein Buch")
@@ -746,6 +920,9 @@ def auftrag(ziel):
 
     def lauf():
         try:
+            if ziel == "tipp":
+                tipp_lauf()
+                return
             if ziel != "gesamt":
                 zustand["bericht"] = f"Monatsbericht {ziel} läuft"
                 bericht_erstellen(ziel)
@@ -791,12 +968,15 @@ def monatliches():
         gesamt_erstellen()
         zustand["bericht"] = ""
         print("Gesamtfazit fertig")
+        json_speichern(ZUSTAND, {**json_laden(ZUSTAND, {}), "tipp_offen": True})
     if depot_update_faellig(datetime.now()) and buch.vorhanden():
         json_speichern(ZUSTAND, {**json_laden(ZUSTAND, {}), "depot_versuch": time.time()})
         zustand["bericht"] = "Depot-Update läuft"
         if depot_update_erstellen():
             print("Depot-Update fertig")
         zustand["bericht"] = ""
+    if tipp_faellig(datetime.now()) and buch.vorhanden():
+        tipp_lauf()
 
 
 def schleife():
