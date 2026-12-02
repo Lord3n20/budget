@@ -82,6 +82,7 @@ def anfrage(url, daten=None, methode=None):
 
 def modus(desktop):
     """Add-on (aus) oder Desktop-Programm (an): nur dort läuft der Dateizugriff über den Tresor."""
+    depot.FLACHES_DEPOT = desktop
     if desktop:
         tresor.einhaengen()
     else:
@@ -303,6 +304,113 @@ class Oberflaeche(Basis):
         c = starten(ausgaben.Handler)
         self.assertEqual(anfrage(f"{c}/api/einstellungen", {"oberflaeche": {}}, "PUT")[0], 501)
         self.assertNotIn("karten_weg", anfrage(f"{c}/werkzeug/kategorien_und_zahlkonten", {})[1])
+
+
+class Gespart(Basis):
+    """Was als gespart zählt: je Konto einstellbar, ohne Auswahl wie bisher (Add-on und Desktop je eigene Regel)."""
+
+    def setUp(self):
+        super().setUp()
+        self.url = f"{starten(budget.Handler)}/api/einstellungen"
+        n = buch.konto_anlegen("Bank X", AKTIVA, "ordner")
+        self.flach = buch.konto_anlegen("Depot", n)
+        buch.buchen("ausgabe", "2026-10-10", "Laden", GIRO, [{"konto": LEB, "betrag": 100}])
+        for konto, betrag in ((DEPOT, 5000), (self.flach, 700), (VERR, 3000)):
+            buch.buchen("umbuchung", "2026-10-15", "Sparen", GIRO, [{"konto": konto, "betrag": betrag}])
+
+    def zahlen(self):
+        """Erspartes, Monat, Gesamt und Jahr müssen dieselbe Regel nehmen; die KI bekommt dieselben Zahlen."""
+        import lokal_ki
+        ein = [budget.bericht("2026-10")["ins_depot"], budget.bericht("gesamt")["ins_depot"], budget.jahr("2026")["ins_depot"]]
+        self.assertEqual(len(set(ein)), 1, ein)
+        e = budget.stand()["erspartes"]
+        text = lokal_ki.bericht_eingabe("2026-10")
+        self.assertIn(f": {ein[0] / 100:.2f} EUR; Sparquote", text)
+        self.assertIn(f": {e / 100:.2f} EUR.", text)
+        return e, ein[0]
+
+    def setzen(self, wert):
+        code, roh = anfrage(self.url, {"gespart": wert}, "PUT")
+        return code, json.loads(roh)
+
+    def liste(self):
+        g = json.loads(anfrage(self.url)[1])["gespart"]
+        return g["eigen"], {k["id"]: k["an"] for k in g["konten"]}
+
+    def test_vorgabe_je_modus(self):
+        self.assertEqual(self.zahlen(), (128456, 5000))  # Add-on: nur unter „…:Depot:…“
+        depot.FLACHES_DEPOT = True
+        self.assertEqual(self.zahlen(), (129156, 5700))  # Desktop: dazu das Konto „…:Depot“
+        depot.FLACHES_DEPOT = False
+        self.assertEqual(self.liste(), (False, {GIRO: False, VERR: False, DEPOT: True, self.flach: False}))
+        self.assertFalse(budget.stand()["gespart_eigen"])
+        import lokal_ki
+        self.assertIn("davon im Depot (zählt als erspart): 1284.56 EUR.", lokal_ki.gesamt_eingabe())
+        self.assertIn("ins Depot: 50.00 EUR", lokal_ki.bericht_eingabe("2026-10"))
+
+    def test_erster_schalter_uebernimmt_die_regel(self):
+        for desktop, flach in ((False, False), (True, True)):
+            depot.FLACHES_DEPOT = desktop
+            self.assertEqual(self.setzen(None)[0], 200)
+            self.assertEqual(self.setzen({VERR: True})[0], 200)
+            self.assertEqual(self.liste(), (True, {GIRO: False, VERR: True, DEPOT: True, self.flach: flach}))
+            self.assertEqual(self.zahlen(), (128456 + 3000 + 700 * flach, 5000 + 3000 + 700 * flach))
+        # Danach gilt die Auswahl unabhängig vom Modus.
+        depot.FLACHES_DEPOT = False
+        self.assertEqual(self.zahlen(), (132156, 8700))
+        self.assertEqual(self.setzen({DEPOT: False})[0], 200)
+        self.assertEqual(self.zahlen(), (3700, 3700))
+        self.assertTrue(budget.stand()["gespart_eigen"])
+        # Alles aus ist auch eine Auswahl; Umbuchen zwischen gesparten Konten zählt nicht doppelt.
+        self.setzen({VERR: False, self.flach: False})
+        self.assertEqual(self.zahlen(), (0, 0))
+        self.setzen({VERR: True, DEPOT: True})
+        vorher = self.zahlen()
+        buch.buchen("umbuchung", "2026-10-20", "Kauf", VERR, [{"konto": DEPOT, "betrag": 1000}])
+        self.assertEqual(self.zahlen(), vorher)
+        # Zurück zur Vorgabe.
+        self.assertEqual(self.setzen(None)[1]["gespart"]["eigen"], False)
+        self.assertEqual(self.zahlen(), (129456, 6000))
+
+    def test_bewertung_und_vermoegen_bleiben(self):
+        vorher = depot.uebersicht(warten=False), budget.stand()["vermoegen"]
+        self.setzen({DEPOT: False, GIRO: True})
+        self.assertEqual((depot.uebersicht(warten=False), budget.stand()["vermoegen"]), vorher)
+        self.assertTrue(depot.ist_position(buch.lesen()[0][DEPOT]))
+
+    def test_umbenannt_geloescht_neu_und_kaputt(self):
+        self.setzen({VERR: True, DEPOT: False})
+        # Umbenannt: die ID zählt.
+        text = buch.BUCH.read_text().replace("<act:name>Verrechnungskonto</act:name>", "<act:name>Tagesgeld</act:name>")
+        buch.schreiben(text)
+        self.assertEqual(self.zahlen(), (3000, 3000))
+        # Neues Konto: die Regel. Gelöschtes oder fremdes Konto in der Datei: wird übergangen.
+        neu = buch.konto_anlegen("Neuer ETF", DEPOTORDNER)
+        e = buch.json_laden(budget.EINSTELLUNGEN, {})
+        e["gespart_konten"].update({"f" * 32: True, GIRO: "kaputt"})
+        buch.json_speichern(budget.EINSTELLUNGEN, e)
+        self.assertEqual(self.liste(), (True, {GIRO: False, VERR: True, DEPOT: False, self.flach: False, neu: True}))
+        self.assertEqual(self.zahlen(), (3000, 3000))
+        for kaputt in ("x", 5, [], {}, {"a": "b"}, None):
+            buch.json_speichern(budget.EINSTELLUNGEN, {"gespart_konten": kaputt, "sparziel": 7})
+            self.assertEqual((self.liste()[0], self.zahlen()), (False, (128456, 5000)), kaputt)
+
+    def test_ungueltiges_wird_abgelehnt(self):
+        self.setzen({VERR: True})
+        davor = buch.json_laden(budget.EINSTELLUNGEN, {})
+        for kaputt in ({}, "x", [], {LEB: True}, {"gibtsnicht": True}, {AKTIVA: True}, {VERR: 1}, {VERR: None}):
+            self.assertEqual(self.setzen(kaputt)[0], 400, kaputt)
+        self.assertEqual(buch.json_laden(budget.EINSTELLUNGEN, {}), davor)
+        anfrage(self.url, {"sparziel": "10", "sparziel_datum": "2027-01-01"}, "PUT")
+        self.assertEqual(self.liste()[1][VERR], True)
+
+    def test_claude_sieht_nichts_davon(self):
+        c = starten(ausgaben.Handler)
+        werkzeuge = ("kategorien_und_zahlkonten", "ausgaben_lesen", "wiederkehrende_ausgaben")
+        vorher = [anfrage(f"{c}/werkzeug/{w}", {}) for w in werkzeuge]
+        self.setzen({VERR: True, DEPOT: False})
+        self.assertEqual([anfrage(f"{c}/werkzeug/{w}", {}) for w in werkzeuge], vorher)
+        self.assertNotIn("gespart", "".join(t for _, t in vorher))
 
 
 class AddonOhneTresor(Basis):

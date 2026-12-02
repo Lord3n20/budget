@@ -93,6 +93,59 @@ def faellige_schleife():
         time.sleep(3600)
 
 
+# ---------- Was als gespart zählt ----------
+
+SPARTYPEN = ("ASSET", "BANK", "CASH", "STOCK", "MUTUAL", "RECEIVABLE")
+
+
+def _gespart_wahl(e=None):
+    """Gespeicherte Auswahl {Konto-ID: an}; None, solange nichts (oder nur Unlesbares) eingestellt ist."""
+    roh = (json_laden(EINSTELLUNGEN, {}) if e is None else e).get("gespart_konten")
+    if not isinstance(roh, dict):
+        return None
+    return {k: v for k, v in roh.items() if isinstance(v, bool)} or None
+
+
+def gespart_waehlbar(konten):
+    """Konten mit Schalter: echte Aktiva-Konten, dazu alles, was nach der Regel schon zählt."""
+    return [k for k in sorted(konten.values(), key=lambda k: k["pfad"])
+            if not k["platzhalter"] and k["typ"] in SPARTYPEN or depot.ist_position(k)]
+
+
+def gespart_konten(konten, e=None):
+    """IDs der Konten, die als gespart zählen. Ohne Auswahl und für neue Konten gilt die Regel (Depotpositionen).
+
+    Gespeichert sind IDs: Umbenennen ändert nichts, gelöschte Konten fallen einfach weg."""
+    wahl = _gespart_wahl(e) or {}
+    return {k["id"] for k in gespart_waehlbar(konten) if wahl.get(k["id"], depot.ist_position(k))}
+
+
+def gespart_speichern(schalter):
+    """Schalter {Konto-ID: an} übernehmen; beim ersten Mal mit der bisherigen Regel vorbelegt. None: zurück zur Regel."""
+    with lock:
+        e = json_laden(EINSTELLUNGEN, {})
+        if schalter is None:
+            e.pop("gespart_konten", None)
+        else:
+            konten, _ = buch.lesen()
+            waehlbar = gespart_waehlbar(konten)
+            if not isinstance(schalter, dict) or not schalter or any(
+                    k not in {w["id"] for w in waehlbar} or not isinstance(v, bool) for k, v in schalter.items()):
+                raise BuchFehler("Dieses Konto lässt sich nicht als gespart einstellen")
+            an = gespart_konten(konten, e)
+            e["gespart_konten"] = {**{w["id"]: w["id"] in an for w in waehlbar}, **schalter}
+        json_speichern(EINSTELLUNGEN, e)
+
+
+def gespart_liste():
+    if not buch.vorhanden():
+        return {"eigen": False, "konten": []}
+    konten, _ = buch.lesen()
+    an = gespart_konten(konten)
+    return {"eigen": _gespart_wahl() is not None,
+            "konten": [{"id": k["id"], "pfad": k["pfad"], "an": k["id"] in an} for k in gespart_waehlbar(konten)]}
+
+
 # ---------- Sicht fürs Panel ----------
 
 def stand():
@@ -107,10 +160,11 @@ def stand():
               "depot": depot.ist_position(k)}
              for k in sorted(aktiv, key=lambda k: k["pfad"]) if not k["platzhalter"]]
     vermoegen = sum(x["saldo"] for x in liste)
-    # Erspartes = alles, was im Depot liegt. Das Sparziel misst sich am Gesamtvermögen.
-    erspartes = sum(x["saldo"] for x, k in zip(liste, [k for k in sorted(aktiv, key=lambda k: k["pfad"]) if not k["platzhalter"]])
-                    if depot.ist_position(k))
+    # Erspartes = die als gespart eingestellten Konten. Das Sparziel misst sich am Gesamtvermögen.
     e = json_laden(EINSTELLUNGEN, {})
+    gespart = gespart_konten(konten, e)
+    erspartes = sum(x["saldo"] for x, k in zip(liste, [k for k in sorted(aktiv, key=lambda k: k["pfad"]) if not k["platzhalter"]])
+                    if k["id"] in gespart)
     ziel = None
     if e.get("sparziel") and e.get("sparziel_datum"):
         z = date.fromisoformat(e["sparziel_datum"])
@@ -123,6 +177,7 @@ def stand():
     mit_vorschlaegen = sorted(k for k, v in berichte.items() if "W" not in k and vorschlaege_von(v))
     quelle = mit_vorschlaegen[-1] if mit_vorschlaegen else ""
     return {"konten": liste, "vermoegen": vermoegen, "erspartes": erspartes, "ziel": ziel, "monate": monate,
+            "gespart_eigen": _gespart_wahl(e) is not None,
             "datenstand": datenstand(konten, buchungen).isoformat(),
             "vorschlaege": vorschlaege_von(berichte.get(quelle, {})), "vorschlaege_aus": quelle}
 
@@ -208,11 +263,12 @@ def jahr(j):
     if not re.fullmatch(r"\d{4}", j):
         raise BuchFehler("Jahr im Format JJJJ angeben")
     monate = [{"monat": f"{j}-{n:02d}", "einnahmen": 0, "ausgaben": 0, "ins_depot": 0, "kategorien": {}} for n in range(1, 13)]
+    gespart = gespart_konten(konten)
     for b in buchungen:
         if b["datum"][:4] != j:
             continue
         z = monate[int(b["datum"][5:7]) - 1]
-        # Ins Depot wie im Monatsbericht: Käufe minus Verkäufe, ohne Kursgewinne und Eröffnung.
+        # „ins_depot“ (als gespart) wie im Monatsbericht: Zugänge minus Abgänge, ohne Kursgewinne und Eröffnung.
         sonder = any("Kursgewinn" in konten[s["konto"]]["name"] or konten[s["konto"]]["typ"] == "EQUITY" for s in b["splits"])
         for s in b["splits"]:
             k = konten[s["konto"]]
@@ -221,7 +277,7 @@ def jahr(j):
                 z["kategorien"][k["pfad"]] = z["kategorien"].get(k["pfad"], 0) + s["betrag"]
             elif k["typ"] == "INCOME" and "Kursgewinn" not in k["name"]:
                 z["einnahmen"] -= s["betrag"]
-            elif not sonder and depot.ist_position(k):
+            elif not sonder and k["id"] in gespart:
                 z["ins_depot"] += s["betrag"]
     for z in monate:
         z["uebrig"] = z["einnahmen"] - z["ausgaben"]
@@ -556,11 +612,12 @@ def bericht(kennung):
         einnahmen_zeitraum = einnahmen.get(kennung, 0)
 
     jetzt, davor = im(von, bis), im(vor_von, vor_bis)
-    # Was im Zeitraum ins Depot ging (Käufe minus Verkäufe), zählt als gespart. Kursgewinne und Eröffnung nicht.
-    ins_depot = 0
+    # „ins_depot“: was im Zeitraum auf die als gespart eingestellten Konten ging (Zugänge minus Abgänge).
+    # Kursgewinne und Eröffnung nicht.
+    ins_depot, gespart = 0, gespart_konten(konten)
     for b in buchungen:
         if von.isoformat() <= b["datum"] <= bis.isoformat() and not any("Kursgewinn" in konten[s["konto"]]["name"] or konten[s["konto"]]["typ"] == "EQUITY" for s in b["splits"]):
-            ins_depot += sum(s["betrag"] for s in b["splits"] if depot.ist_position(konten[s["konto"]]))
+            ins_depot += sum(s["betrag"] for s in b["splits"] if s["konto"] in gespart)
     fix = [z for z in jetzt if ist_fix(z)]
     gross = [z for z in jetzt if not ist_fix(z) and z["gesamt"] >= GROSSER_POSTEN]
     baum = {"Fest": {}, "Alltag": {}, "Große Posten": {}}
@@ -771,6 +828,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.antwort(200, bericht(q.get("k", ["gesamt"])[0]))
         if pfad == "/api/einstellungen":
             return self.antwort(200, {**json_laden(EINSTELLUNGEN, {}), **design(), "ki": lokal_ki.an(), "oberflaeche": oberflaeche(),
+                                      "gespart": gespart_liste(),
                                       "fix_kategorien": sorted(fix_kategorien(buch.lesen()[0])) if buch.vorhanden() else []})
         if pfad == "/api/analyse":
             return self.antwort(200, analyse(q.get("k", ["gesamt"])[0]))
@@ -920,6 +978,9 @@ class Handler(BaseHTTPRequestHandler):
                 neu["fix_kategorien"] = sorted(set(fix))
             json_speichern(EINSTELLUNGEN, neu)
             return self.antwort(200, {"budgets": budgets})
+        if pfad == "/api/einstellungen" and "gespart" in daten:
+            gespart_speichern(daten["gespart"])
+            return self.antwort(200, {"gespart": gespart_liste()})
         if pfad == "/api/einstellungen" and "oberflaeche" in daten:
             # Anordnung eines Geräts speichern (wert leer: zurück zur Vorgabe). Nur Anzeige, nie Daten oder Rechte.
             neu = daten["oberflaeche"]

@@ -22,6 +22,7 @@ from buch import BuchFehler, DATA, cent, json_laden, json_speichern, lock
 DEPOT = DATA / "depot.json"
 KURSE = DATA / "kurse.json"
 MAX_ALTER = 60
+FLACHES_DEPOT = False  # das Desktop-Programm nimmt auch ein einzelnes Konto „…:Depot“ als Position
 UA = "Mozilla/5.0 (Budget-HA-App; privat)"
 LS = "https://www.ls-tc.de/_rpc/json"
 TRADEGATE = "https://www.tradegatebsx.com/refresh.php"
@@ -90,8 +91,8 @@ def im_hintergrund(isins):
 # ---------- Positionen ----------
 
 def ist_position(k):
-    # Positionen unter „…:Depot:…“ oder ein einzelnes Konto „…:Depot“ ohne Unterkonten.
-    passt = ":Depot:" in k["pfad"] or k["pfad"].endswith(":Depot")
+    """Was sich mit Kursen bewerten lässt. Ob ein Konto als gespart zählt, steht getrennt davon in budget.gespart_konten."""
+    passt = ":Depot:" in k["pfad"] or FLACHES_DEPOT and k["pfad"].endswith(":Depot")
     return passt and not k["platzhalter"] and k["typ"] in buch.VERMOEGEN_TYPEN
 
 

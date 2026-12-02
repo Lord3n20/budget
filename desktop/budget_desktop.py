@@ -45,6 +45,7 @@ import budget  # noqa: E402
 import tresor  # noqa: E402
 
 tresor.einhaengen()
+budget.depot.FLACHES_DEPOT = True
 
 budget.DESIGN_STANDARD = "standard"  # eigene Farben nur auf Wunsch (Einstellungen → Darstellung)
 import claude_mcp  # noqa: E402

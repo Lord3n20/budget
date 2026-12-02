@@ -402,6 +402,9 @@
   .board.dash #bFluss > svg { max-height: calc(100% - 26px); }
   .board.dash .kacheln { grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); }
   .board.dash.alles-weg::after { content: "Alle Karten sind entfernt. Mit ✎ holst du sie zurück."; grid-column: 1 / -1; color: var(--muted); }
+  .gespart-zeile { display: flex; flex-direction: row; justify-content: space-between; align-items: center; gap: 12px; padding: 7px 0; border-top: 1px solid var(--line); color: var(--text); font-size: 0.9rem; }
+  .gespart-zeile span { min-width: 0; overflow-wrap: anywhere; }
+  .gespart-zeile input { width: 20px; height: 20px; margin: 0; flex: none; }
   #uiStift { padding: 5px 9px; }
   /* Bearbeiten */
   #uiLeiste { position: sticky; top: 0; z-index: 12; border-color: var(--accent); }
@@ -768,6 +771,12 @@
           <div style="align-self:end"><button class="primaer">Speichern</button></div>
         </form>
       </section>
+      <section class="card" id="gespartKarte">
+        <h2>Was als gespart zählt</h2>
+        <p class="gedaempft" style="margin:0 0 8px">Eingeschaltete Konten zählen als gespart: in der Übersicht, im Geldfluss, im Jahr und in den Berichten der lokalen KI. Das Sparziel misst weiter dein ganzes Vermögen. Die Kurse im Reiter Depot ändern sich dadurch nicht.</p>
+        <div id="gespartListe"></div>
+        <div class="aktionen"><span class="gedaempft" id="gespartStand"></span><button type="button" id="gespartZurueck" hidden>Zurück zur Vorgabe</button></div>
+      </section>
       <section class="card">
         <h2>Budgets und Fixkosten je Kategorie</h2>
         <p class="gedaempft" style="margin:0 0 8px">Monatslimit je Kategorie. In der Monatsansicht färbt sich der Balken: grün bis 80 %, gelb bis 100 %, rot darüber; der Strich zeigt das Budget. Leer lassen heißt kein Budget. Als Vorschlag steht dein Ø im Feld. „fix“ zählt die ganze Kategorie als Fixkosten (Jahr und Geldfluss), dazu kommt alles aus „Wiederkehrend“.</p>
@@ -873,6 +882,8 @@ function optionen(sel, typen, wert) {
 // ---------- Übersicht ----------
 // Datenstand: letzter Tag mit Buchungen. Tage danach sind noch nicht importiert und zählen in keinem Ø.
 let DATENSTAND = heute();
+let gespartEigen = false;  // eigene Auswahl: dann heißt es „Gespart“ statt „Depot“
+const SPARWORT = () => (gespartEigen ? "Gespart" : "Ins Depot");
 const plusTag = (iso, n) => { const d = new Date(`${iso}T12:00:00`); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
 const laufendM = () => plusTag(DATENSTAND, 1).slice(0, 7);  // der noch unvollständige Monat
 const tageBis = (von, bis) => Math.max(0, Math.round((new Date(`${bis}T12:00:00`) - new Date(`${von}T12:00:00`)) / 864e5) + 1);
@@ -880,6 +891,7 @@ const monatsEnde = (iso) => `${iso.slice(0, 7)}-${String(new Date(+iso.slice(0, 
 async function ladeAlles({ formulare = true } = {}) {
   const s = await api("api/stand");
   DATENSTAND = s.datenstand || heute();
+  gespartEigen = !!s.gespart_eigen;
   sparziel = s.ziel;
   konten = (await api("api/konten")).konten;
   const monate = [...new Set([...s.monate, heute().slice(0, 7)])].sort().reverse();
@@ -906,8 +918,8 @@ async function ladeAlles({ formulare = true } = {}) {
     const b = banken.get(teile[0]) || { frei: 0, alles: 0, karte: null, extra: new Set() };
     b.alles += k.saldo;
     if (k.typ === "CREDIT") b.karte = (b.karte || 0) + k.saldo;
-    else if (FREI.includes(k.typ) || teile.length === 1) b.frei += k.saldo;
-    else b.extra.add(teile[1]);
+    else if (FREI.includes(k.typ) || window.BUDGET_DESKTOP && teile.length === 1) b.frei += k.saldo;
+    else b.extra.add(teile[1] || teile[0]);
     banken.set(teile[0], b);
   }
   const kachel = (n, b) => {
@@ -922,7 +934,7 @@ async function ladeAlles({ formulare = true } = {}) {
   if (depotFlach) gesamt.extra.add("Depot");
   $("#kontoKacheln").innerHTML = [...banken].map(([n, b]) => kachel(n, b)).join("")
     + (banken.size > 1 ? kachel("Gesamt", gesamt) : "")
-    + `<div class="kachel klickbar" data-filter="konto:Depot" tabindex="0"><span>Depot</span><b class="${s.erspartes < 0 ? "auf" : "ab"}">${esc(eur(s.erspartes))}</b></div>`;
+    + `<div class="kachel${gespartEigen ? "" : " klickbar"}"${gespartEigen ? "" : ' data-filter="konto:Depot" tabindex="0"'}><span>${gespartEigen ? "Gespart" : "Depot"}</span><b class="${s.erspartes < 0 ? "auf" : "ab"}">${esc(eur(s.erspartes))}</b></div>`;
   zeichneZiel(s);
   // Beim stillen Auffrischen keine Formulare anfassen, sonst gehen halb ausgefüllte Eingaben verloren.
   if (formulare) { formKonten(); wKonten(); optionenEltern(); }
@@ -972,7 +984,7 @@ async function ladeMonat() {
   const kacheln = [["Einnahmen", eur(d.einnahmen)], ["Ausgaben", eur(d.ausgaben), schnittText, mit && !gesamt ? ampel(d.ausgaben, d.ausgaben_schnitt, laeuft) : ""],
     gesamt ? ["Ø Ausgaben pro Monat", mit ? eur(d.ausgaben_schnitt) : "–", `${sm.length} volle Monate`]
       : [`Zu ${mName(b.vergleich_titel).split(" ")[0]}`, b.vergleich ? `${diff > 0 ? "+" : ""}${eur(diff)}` : "–", "", vergleichAmpel],
-    ["Übrig", eur(rest), "", quoteAmpel], ["Ins Depot", eur(b.ins_depot), "zählt als gespart", b.ins_depot > 0 ? "ab" : "mitte"],
+    ["Übrig", eur(rest), "", quoteAmpel], [SPARWORT(), eur(b.ins_depot), gespartEigen ? "auf Sparkonten" : "zählt als gespart", b.ins_depot > 0 ? "ab" : "mitte"],
     ["Sparquote", quote, "", d.einnahmen > 0 ? quoteAmpel : ""]];
   const budgetSumme = gesamt ? 0 : d.kategorien.reduce((a, k) => a + (k.budget || 0), 0);
   if (budgetSumme) {
@@ -1610,10 +1622,10 @@ function flussZeichnen(d, ziel = "#bFluss", hinweis = "#bFlussHinweis") {
   const zielZeile = spz ? [[eur(spz), `Sparziel pro Monat, bis ${dmy(sparziel.datum)}`, "var(--gut)"]] : [];
   if (uebrig > 0) {
     const u = knoten(s + 1, laufend ? "Bisher übrig" : "Übrig", uebrig, "var(--gut)",
-      [[eur(uebrig), anteil(uebrig)], ...(insDepot ? [[eur(insDepot), "davon ins Depot", "var(--gut)"]] : []), ...zielZeile]);
+      [[eur(uebrig), anteil(uebrig)], ...(insDepot ? [[eur(insDepot), gespartEigen ? "davon gespart" : "davon ins Depot", "var(--gut)"]] : []), ...zielZeile]);
     kante(topf, u, uebrig, "var(--gut)");
-    if (dep > 0) kante(u, knoten(s + 2, "Ins Depot", dep, "var(--gut)", [[eur(insDepot), "ins Depot, zählt als gespart", "var(--gut)"]]), dep, "var(--gut)");
-    if (uebrig > dep) kante(u, knoten(s + 2, "Auf dem Konto", uebrig - dep, "var(--muted)", [[eur(uebrig - dep), "übrig, aber nicht im Depot"]]), uebrig - dep, "var(--muted)");
+    if (dep > 0) kante(u, knoten(s + 2, SPARWORT(), dep, "var(--gut)", [[eur(insDepot), gespartEigen ? "auf Sparkonten" : "ins Depot, zählt als gespart", "var(--gut)"]]), dep, "var(--gut)");
+    if (uebrig > dep) kante(u, knoten(s + 2, "Auf dem Konto", uebrig - dep, "var(--muted)", [[eur(uebrig - dep), gespartEigen ? "übrig, aber nicht auf Sparkonten" : "übrig, aber nicht im Depot"]]), uebrig - dep, "var(--muted)");
   }
   if (spz > uebrig) {
     const f = knoten(s + 2, laufend ? "Fehlt noch zum Sparziel" : "Fehlt zum Sparziel", spz - uebrig, "var(--danger)",
@@ -1945,7 +1957,7 @@ const jahrLaden = sicher(async () => {
   const schnitt = n ? d.monate.filter((z) => d.schnitt_monate.includes(z.monat)).reduce((a, z) => a + z.ausgaben, 0) / n : 0;
   const quote = d.einnahmen > 0 ? `${Math.round(rest / d.einnahmen * 100)} %` : "–";
   $("#jKacheln").innerHTML = [["Einnahmen", eur(d.einnahmen)], ["Ausgaben", eur(d.ausgaben)], ["Übrig", eur(rest), "", rest < 0 ? "auf" : "ab"],
-    ["Ins Depot", eur(d.ins_depot), "zählt als gespart", d.ins_depot > 0 ? "ab" : ""], ["Sparquote", quote],
+    [SPARWORT(), eur(d.ins_depot), gespartEigen ? "auf Sparkonten" : "zählt als gespart", d.ins_depot > 0 ? "ab" : ""], ["Sparquote", quote],
     ["Ø Ausgaben pro Monat", n ? eur(schnitt) : "–", n ? `${n} Monate mit Buchungen` : ""],
     ["Fixkosten", eur(d.monate.reduce((a, z) => a + z.fest, 0)), d.einnahmen > 0 ? `${Math.round(d.monate.reduce((a, z) => a + z.fest, 0) / d.einnahmen * 100)} % der Einnahmen` : ""]]
     .map(([l, v, unten, farbe]) => `<div class="kachel"><span>${esc(l)}</span><b class="${farbe || ""}">${esc(v)}</b>${unten ? `<span>${esc(unten)}</span>` : ""}</div>`).join("");
@@ -1978,7 +1990,7 @@ const jahrLaden = sicher(async () => {
     + zeile("Ausgaben", (z) => z.ausgaben, "summe", false, false, "art:ausgabe")
     + d.kategorien.map((k) => zeile(kurz(k), (z) => z.kategorien[k] || 0, "jkat", false, k)).join("")
     + zeile("Übrig", (z) => z.uebrig, "summe", true)
-    + zeile("Ins Depot", (z) => z.ins_depot)
+    + zeile(SPARWORT(), (z) => z.ins_depot)
     + quoteZeile + `</table>`;
   $("#jHinweis").textContent = (n ? `Ø über ${n} Monate mit Buchungen${d.jahr === d.laufend.slice(0, 4) ? ", ohne den laufenden Monat" : ""}. ` : "")
     + "Kategorien als Heatmap: je kräftiger das Rot, desto teurer war der Monat im Vergleich zu den anderen Monaten dieser Kategorie.";
@@ -2251,8 +2263,28 @@ $("#dPositionen").onsubmit = sicher(async (e) => {
 });
 setInterval(() => { if (!$('[data-seite="depot"]').hidden && !dOffen && !$("#dPositionen form")) depotLaden(); }, 60000);
 
+function gespartZeigen(g) {
+  $("#gespartKarte").hidden = !g || !g.konten.length;
+  if (!g) return;
+  $("#gespartListe").innerHTML = g.konten.map((k) => `<label class="gespart-zeile"><span>${esc(kurz(k.pfad))}</span><input type="checkbox" role="switch" data-gespart="${esc(k.id)}"${k.an ? " checked" : ""}></label>`).join("");
+  $("#gespartStand").textContent = g.eigen ? "Eigene Auswahl." : "Vorgabe: Konten im Depot zählen als gespart.";
+  $("#gespartZurueck").hidden = !g.eigen;
+}
+const gespartSetzen = sicher(async (wert) => {
+  try {
+    gespartZeigen((await api("api/einstellungen", json("PUT", { gespart: wert }))).gespart);
+    toast("Gespeichert");
+  } catch (ex) {
+    gespartZeigen((await api("api/einstellungen")).gespart);  // Schalter zeigt wieder, was wirklich gilt
+    throw ex;
+  }
+  await ladeAlles({ formulare: false });
+});
+$("#gespartListe").onchange = (e) => e.target.dataset.gespart && gespartSetzen({ [e.target.dataset.gespart]: e.target.checked });
+$("#gespartZurueck").onclick = () => gespartSetzen(null);
 const einstellungenLaden = sicher(async () => {
   const e = await api("api/einstellungen");
+  gespartZeigen(e.gespart);
   designZeigen(e.design, e.farben);
   modusZeigen(e.modus);
   uiUebernehmen(e);

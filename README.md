@@ -38,6 +38,13 @@ verteilt Fixkosten auf die Tage ihres Monats. Fix-Kategorien und Budgets je Kate
 Einstellung zählen „Wohnen“, „Abos“ und „Versicherungen & Gebühren“ als fest. Für Durchschnitte in diesen Ansichten gilt der letzte Tag mit
 Buchungen als heute; Analyse und Berichte der lokalen KI rechnen bis zum heutigen Datum.
 
+## Was als gespart zählt
+
+Einstellungen → „Was als gespart zählt“: ein Schalter je Aktiva-Konto, gespeichert nach Konto-ID in `einstellungen.json`
+(`gespart_konten`). Ohne eigene Auswahl zählen im Add-on Konten unter „…:Depot:…“, im Desktop-Programm zusätzlich ein Konto
+„…:Depot“. Der erste Schalter übernimmt diese Regel als Anfang; neue Konten folgen weiter der Regel. Die Bewertung mit Kursen
+(Reiter Depot) und das Sparziel (ganzes Vermögen) hängen nicht daran.
+
 ## Oberfläche anpassen
 
 Mit ✎ (neben den Reitern, auf dem Handy unten rechts) oder Einstellungen → Oberfläche beginnt das Bearbeiten: Karten der

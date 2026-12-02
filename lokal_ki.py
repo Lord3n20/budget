@@ -283,7 +283,7 @@ def bericht_eingabe(monat):
     quote = f"{(b['einnahmen'] - b['gesamt']) / b['einnahmen'] * 100:.0f} %" if b["einnahmen"] > 0 else "-"
     quellen = ", ".join(f"{q['name']} {q['betrag'] / 100:.2f}" for q in b["einnahmequellen"]) or "-"
     teile.append(f"Einnahmen im Monat: {b['einnahmen'] / 100:.2f} EUR ({quellen}); "
-                 f"ins Depot: {b['ins_depot'] / 100:.2f} EUR; Sparquote: {quote}.")
+                 f"{'auf Sparkonten' if st['gespart_eigen'] else 'ins Depot'}: {b['ins_depot'] / 100:.2f} EUR; Sparquote: {quote}.")
     # Rückblick über ein Jahr: Ausgaben, Einnahmen und die größten Kategorien je Monat.
     rueckblick = [f"{jahr - (mon - k <= 0)}-{(mon - k - 1) % 12 + 1:02d}" for k in range(12, 0, -1)]
     zeilen_rb = []
@@ -338,7 +338,7 @@ def vermoegen_zeilen(st):
     """Kontostände, Vermögen, Depot und Sparziel (nur für die lokale KI)."""
     teile = ["Kontostände heute:"]
     teile += [f"- {k['pfad']}: {k['saldo'] / 100:.2f} EUR" for k in st["konten"]]
-    teile.append(f"Vermögen: {st['vermoegen'] / 100:.2f} EUR, davon im Depot (zählt als erspart): {st['erspartes'] / 100:.2f} EUR.")
+    teile.append(f"Vermögen: {st['vermoegen'] / 100:.2f} EUR, davon {'erspart' if st['gespart_eigen'] else 'im Depot (zählt als erspart)'}: {st['erspartes'] / 100:.2f} EUR.")
     teile += depot_zeilen()
     if st["ziel"]:
         z = st["ziel"]
