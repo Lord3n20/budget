@@ -55,6 +55,38 @@ LEERLAUF = 300  # Sekunden ohne Anfrage, nach denen das Programm im Browser-Betr
 PANEL = (Path(sys._MEIPASS) / "desktop-panel" if getattr(sys, "frozen", False) else Path(__file__).resolve().parent) / "panel.html"
 INSTANZ = buch.DATA / "instanz.json"
 SPERRE_NACH = 15 * 60  # Sekunden ohne Bedienung, nach denen der Server von sich aus sperrt (das Panel nach 10 Minuten)
+BEDIENT = "X-Budget-Bedient"  # schickt das Panel mit, wenn gerade jemand Maus oder Tastatur benutzt hat
+_bedient = (time.monotonic(), time.time())
+
+
+def bedienung():
+    global _bedient
+    _bedient = (time.monotonic(), time.time())
+
+
+def abgelaufen():
+    """Beide Uhren: die eine steht im Ruhezustand des Macs still, die andere lässt sich zurückstellen."""
+    return max(time.monotonic() - _bedient[0], time.time() - _bedient[1]) > SPERRE_NACH
+
+
+def sperren_wenn_abgelaufen():
+    """Sperrt nach Ablauf; unter buch.lock, damit kein laufendes Buchen oder Verschlüsseln unterbrochen wird."""
+    if not tresor.aktiv or tresor.gesperrt() or not abgelaufen():
+        return False
+    with buch.lock:
+        if abgelaufen():  # inzwischen bedient?
+            tresor.sperren()
+            return True
+    return False
+
+
+def sperr_wache():
+    while True:
+        time.sleep(5)
+        try:
+            sperren_wenn_abgelaufen()
+        except OSError as ex:
+            print(f"Auto-Sperre: {ex}")
 
 
 def nach_entsperren():
@@ -71,7 +103,8 @@ def nach_entsperren():
 def tresor_anfrage(pfad, daten):
     """Einrichten, Entsperren, Sperren, Schlüssel zeigen. Liefert (Code, Antwort)."""
     if pfad == "/api/tresor/sperren":
-        tresor.sperren()
+        with buch.lock:
+            tresor.sperren()
         return 200, tresor.status(buch.DATA)
     if pfad == "/api/tresor/einrichten":
         if tresor.status(buch.DATA)["eingerichtet"]:
@@ -81,14 +114,17 @@ def tresor_anfrage(pfad, daten):
         schluessel = tresor.neuer_schluessel()
         with buch.lock:
             tresor.schluesselbund_schreiben(schluessel)
+            bedienung()  # vor dem Entsperren, sonst sperrt die Wache gleich wieder
             tresor.entsperren_mit(schluessel, buch.DATA)
             anzahl = tresor.alles_verschluesseln(buch.DATA)
+        bedienung()
         nach_entsperren()
         return 200, {"wiederherstellung": tresor.als_text(schluessel), "dateien": anzahl}
     if pfad == "/api/tresor/entsperren":
         text = str(daten.get("wiederherstellung") or "").strip()
         if text:
             schluessel = tresor.aus_text(text)
+            bedienung()
             tresor.entsperren_mit(schluessel, buch.DATA)
             if tresor.schluesselbund_lesen() != schluessel:
                 tresor.schluesselbund_schreiben(schluessel)
@@ -98,9 +134,11 @@ def tresor_anfrage(pfad, daten):
                 return 400, {"fehler": "Kein Schlüssel im Schlüsselbund. Bitte den Wiederherstellungsschlüssel eingeben."}
             if tresor.touch_id("Budget entsperren") is not True:  # None (geht hier nicht) gibt auch nichts frei
                 return 401, {"fehler": "Nicht bestätigt. Sonst mit dem Wiederherstellungsschlüssel öffnen."}
+            bedienung()
             tresor.entsperren_mit(schluessel, buch.DATA)
         with buch.lock:
             tresor.alles_verschluesseln(buch.DATA)  # z. B. ein eingespieltes Backup im Klartext
+        bedienung()
         nach_entsperren()
         return 200, tresor.status(buch.DATA)
     if pfad == "/api/tresor/schluessel":
@@ -116,7 +154,6 @@ class DesktopHandler(budget.Handler):
     token = ""
     browser = False
     zuletzt = time.monotonic()
-    bedient = time.monotonic()  # letzte Anfrage, die nach Bedienung aussieht (für die Auto-Sperre)
 
     def keks_passt(self):
         try:
@@ -126,13 +163,14 @@ class DesktopHandler(budget.Handler):
         return KEKS in keks and secrets.compare_digest(keks[KEKS].value.encode(), self.token.encode())
 
     def erlaubt(self):
-        DesktopHandler.zuletzt = jetzt = time.monotonic()
         if self.client_address[0] in ("127.0.0.1", "::1") and self.keks_passt():
             pfad = urllib.parse.urlsplit(self.path).path
-            if pfad not in ("/api/puls", "/api/tresor", "/"):
-                if not tresor.gesperrt() and jetzt - DesktopHandler.bedient > SPERRE_NACH:
-                    tresor.sperren()
-                DesktopHandler.bedient = jetzt
+            if pfad != "/api/tresor":  # fragt auch der Claude-Dienst: hält das Programm nicht am Laufen
+                DesktopHandler.zuletzt = time.monotonic()
+            sperren_wenn_abgelaufen()
+            # Nur was das Panel ausdrücklich als Bedienung meldet, zählt (nicht Claude, nicht das Neuladen im Hintergrund).
+            if self.headers.get(BEDIENT) and not tresor.gesperrt():
+                bedienung()
             return True
         self.fehler(403, "Bitte Budget neu öffnen")
         return False
@@ -274,6 +312,10 @@ TRESOR_KARTE = """
 
 TRESOR_SKRIPT = """<script>
 let trStatus = null, trRuhe = Date.now();
+// Anfragen kurz nach einer Eingabe als Bedienung kennzeichnen; das Neuladen im Hintergrund bleibt ohne Kennzeichen.
+const trFetch = window.fetch.bind(window);
+window.fetch = (ziel, opt = {}) => Date.now() - trRuhe > 60000 ? trFetch(ziel, opt)
+  : trFetch(ziel, { ...opt, headers: { ...(opt.headers || {}), "X-Budget-Bedient": "1" } });
 const trPost = async (pfad, body = {}) => {
   const r = await fetch(pfad, json("POST", body));
   const d = await r.json().catch(() => ({}));
@@ -329,6 +371,7 @@ $("#trSperren").onclick = trSperren;
 ["pointermove", "pointerdown", "keydown", "wheel"].forEach((ev) => addEventListener(ev, () => { trRuhe = Date.now(); }, { passive: true }));
 setInterval(() => {
   if (trStatus && trStatus.aktiv && $("#tresor").hidden && Date.now() - trRuhe > (trStatus.sperre_minuten || 10) * 60000) trSperren();
+  else if (trStatus && trStatus.aktiv && $("#tresor").hidden && Date.now() - trRuhe < 60000) fetch("api/puls").catch(() => {});  // auch beim Tippen ohne Anfragen
 }, 20000);
 tresorPruefen();
 </script>"""
@@ -419,6 +462,7 @@ def main():
     tresor.aktiv = sys.platform == "darwin" and os.environ.get("BUDGET_TRESOR", "1") != "0"
     claude_mcp.vorab = mcp_vorab
     if "--mcp" in sys.argv:
+        claude_mcp.danach = tresor.sperren  # der Dienst behält den Datenschlüssel nur während eines Aufrufs
         i = sys.argv.index("--schluessel") + 1 if "--schluessel" in sys.argv else 0
         return claude_mcp.dienst(sys.argv[i] if 0 < i < len(sys.argv) else "")
     schon = laufende_instanz()
@@ -430,6 +474,8 @@ def main():
     port = server.server_address[1]
     budget.json_speichern(INSTANZ, {"port": port, "token": DesktopHandler.token, "pid": os.getpid()})
     threading.Thread(target=budget.faellige_schleife, daemon=True).start()
+    if tresor.aktiv:
+        threading.Thread(target=sperr_wache, daemon=True).start()
     if not tresor.aktiv:
         bank.aufraeumen()
     threading.Thread(target=server.serve_forever, daemon=True).start()

@@ -70,6 +70,8 @@ def entschluesseln(roh, schluessel=None):
 
 def verschluesseln(roh, schluessel=None):
     k = schluessel or _schluessel
+    if k is None:  # zwischen Prüfung und Schreiben gesperrt: Fehler, bevor etwas geschrieben ist
+        raise Gesperrt()
     nonce = os.urandom(12)
     return MAGIC + nonce + _aes(k).encrypt(nonce, roh, MAGIC)
 

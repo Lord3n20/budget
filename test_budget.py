@@ -1404,6 +1404,113 @@ class Verschluesselung(Basis):
         finally:
             claude_mcp.vorab = alt
 
+    def gesperrt_vorbereiten(self):
+        """Echter Desktop-Server mit entsperrtem Tresor; die Uhr lässt sich über _bedient zurückstellen."""
+        import budget_desktop as d
+        tresor.aktiv = True
+        k = tresor.neuer_schluessel()
+        tresor.entsperren_mit(k, buch.DATA)
+        tresor.alles_verschluesseln(buch.DATA)
+        d.bedienung()
+        d.DesktopHandler.token = "t" * 40
+        url = starten(d.DesktopHandler)
+        buch.json_speichern(d.INSTANZ, {"port": int(url.rsplit(":", 1)[1]), "token": "t" * 40})
+        alt = tresor.schluesselbund_lesen
+        tresor.schluesselbund_lesen = lambda: k
+        self.addCleanup(setattr, tresor, "schluesselbund_lesen", alt)
+        self.addCleanup(d.bedienung)
+
+        def holen(pfad, bedient=False, daten=None):
+            req = urllib.request.Request(url + pfad, data=None if daten is None else json.dumps(daten).encode(),
+                                         headers={"Cookie": "budget_sitzung=" + "t" * 40, **({d.BEDIENT: "1"} if bedient else {})})
+            try:
+                with urllib.request.urlopen(req) as r:
+                    return r.status, json.loads(r.read())
+            except urllib.error.HTTPError as ex:
+                with ex:
+                    return ex.code, json.loads(ex.read())
+        return d, k, holen
+
+    @staticmethod
+    def vorspulen(d, sekunden, uhren=(0, 1)):
+        d._bedient = tuple(w - (sekunden if i in uhren else 0) for i, w in enumerate(d._bedient))
+
+    def test_auto_sperre_ohne_bedienung(self):
+        d, k, holen = self.gesperrt_vorbereiten()
+        self.vorspulen(d, d.SPERRE_NACH - 60)
+        self.assertFalse(d.sperren_wenn_abgelaufen())
+        self.assertFalse(holen("/api/tresor")[1]["gesperrt"])
+        # Claude, Statusfragen und das Neuladen im Hintergrund verlängern nichts, Bedienung schon.
+        vorher = d._bedient
+        self.assertIsNone(d.mcp_vorab())
+        for pfad in ("/api/stand", "/api/puls", "/api/status"):
+            self.assertEqual(holen(pfad)[0], 200)
+        self.assertEqual(d._bedient, vorher)
+        self.assertEqual(holen("/api/puls", bedient=True)[0], 200)
+        self.assertNotEqual(d._bedient, vorher)
+        # Nach Ablauf sperrt die Wache ganz ohne Anfrage; jede der zwei Uhren reicht (Ruhezustand).
+        for uhr in (0, 1):
+            d.bedienung()
+            self.vorspulen(d, d.SPERRE_NACH + 1, (uhr,))
+            self.assertTrue(d.sperren_wenn_abgelaufen())
+            self.assertTrue(tresor.gesperrt())
+            tresor.entsperren_mit(k, buch.DATA)
+
+    def test_claude_und_bedienung_nach_ablauf(self):
+        d, k, holen = self.gesperrt_vorbereiten()
+        self.vorspulen(d, d.SPERRE_NACH + 1)
+        self.assertIn("gesperrt", d.mcp_vorab())  # fragt /api/tresor, das sperrt selbst
+        self.assertTrue(tresor.gesperrt())
+        # Auch eine Bedienung nach Ablauf öffnet nichts.
+        self.assertEqual(holen("/api/stand", bedient=True)[0], 423)
+        tresor.entsperren_mit(k, buch.DATA)
+        self.assertEqual(holen("/api/stand", bedient=True)[0], 423)
+        # Entsperren beginnt die Zeit neu.
+        alt = tresor.schluesselbund_schreiben
+        tresor.schluesselbund_schreiben = lambda s: None
+        self.addCleanup(setattr, tresor, "schluesselbund_schreiben", alt)
+        self.assertEqual(holen("/api/tresor/entsperren", daten={"wiederherstellung": tresor.als_text(k)})[0], 200)
+        self.assertFalse(d.abgelaufen())
+        self.assertEqual(holen("/api/stand")[0], 200)
+
+    def test_sperre_wartet_auf_laufendes_schreiben(self):
+        d, k, holen = self.gesperrt_vorbereiten()
+        self.vorspulen(d, d.SPERRE_NACH + 1)
+        with buch.lock:
+            faden = threading.Thread(target=d.sperren_wenn_abgelaufen)
+            faden.start()
+            time.sleep(0.2)
+            self.assertFalse(tresor.gesperrt())
+            buch.buchen("ausgabe", "2026-11-03", "Laden", GIRO, [{"konto": LEB, "betrag": 100}])
+        faden.join(5)
+        self.assertTrue(tresor.gesperrt())
+        tresor.entsperren_mit(k, buch.DATA)
+        self.assertEqual(budget.monat("2026-11")["ausgaben"], 100)
+        # Bedienung während des Wartens hebt die Sperre auf.
+        with buch.lock:
+            faden = threading.Thread(target=d.sperren_wenn_abgelaufen)
+            faden.start()
+            time.sleep(0.2)
+            d.bedienung()
+        faden.join(5)
+        self.assertFalse(tresor.gesperrt())
+
+    def test_dienst_vergisst_schluessel_und_falscher_schluessel_meldet(self):
+        import claude_mcp
+        d, k, holen = self.gesperrt_vorbereiten()
+        budget.json_speichern(claude_mcp.ANMELDUNG, {"schluessel": "s"})
+        claude_mcp.danach = tresor.sperren
+        try:
+            self.assertFalse(claude_mcp.werkzeug_ausfuehren("s", "monatsauswertung", {"monat": "2026-10"})[0])
+            self.assertTrue(tresor.gesperrt())
+        finally:
+            claude_mcp.danach = None
+        for text in (tresor.als_text(tresor.neuer_schluessel()), "quatsch"):
+            code, antwort = holen("/api/tresor/entsperren", daten={"wiederherstellung": text})
+            self.assertNotEqual(code, 200)
+            self.assertRegex(antwort["fehler"], "passt nicht|kein gültiger")
+            self.assertTrue(tresor.gesperrt())
+
     def test_entsperren_nur_nach_bestaetigung(self):
         import tresor as t
         sys.path.insert(0, str(Path(__file__).with_name("desktop")))
